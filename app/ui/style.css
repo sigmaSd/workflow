@@ -812,3 +812,26 @@ body.live-open #app {
 .where .note {
   margin-inline-start: 6px;
 }
+
+/* hover keeps a button's own colour (the general hover above would paint them all the panel's grey, and the
+   teal Start's dark text then vanished on it) */
+button.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 82%, var(--text));
+  border-color: color-mix(in srgb, var(--accent) 82%, var(--text));
+}
+button.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger, #d92d20) 14%, transparent);
+}
+button.chip:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--c) 20%, transparent);
+}
+button.link:hover:not(:disabled),
+button.about:hover:not(:disabled) {
+  background: none;
+  text-decoration: underline;
+}
+button.primary:disabled {
+  background: transparent;
+  color: var(--muted);
+  border-color: var(--line);
+}

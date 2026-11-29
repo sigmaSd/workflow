@@ -11,7 +11,8 @@ type Snap = {
   state: {
     items: Item[];
     counts: Record<string, Record<string, number>>;
-    run: { running: { item: string | null; step: string }[] } | null;
+    /** The runs going (an items run, a run of the end steps alone, or both): what each is running. */
+    runs: { running: { item: string | null; step: string }[] }[];
   };
 };
 
@@ -29,7 +30,7 @@ export function animateChanges(prev: Snap | null, next: Snap): void {
 
   const stepIds = next.project.steps.map((s) => s.id);
   const runningNow = new Map<string, string>();
-  for (const r of next.state.run?.running ?? []) if (r.item) runningNow.set(r.item, r.step);
+  for (const r of next.state.runs.flatMap((x) => x.running)) if (r.item) runningNow.set(r.item, r.step);
   const items = new Map(next.state.items.map((i) => [i.id, i]));
 
   // each item that was running somewhere before: where it went
@@ -37,7 +38,7 @@ export function animateChanges(prev: Snap | null, next: Snap): void {
     string,
     { from: string; to: string; kind: "on" | "out" | "wait"; titles: string[] }
   >();
-  for (const r of prev.state.run?.running ?? []) {
+  for (const r of prev.state.runs.flatMap((x) => x.running)) {
     if (!r.item || !stepIds.includes(r.step)) continue;
     const item = items.get(r.item);
     const now = runningNow.get(r.item);

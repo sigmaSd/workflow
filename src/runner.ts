@@ -1,6 +1,10 @@
 // Runs a project's pipeline (docs/design.md, "Runner"): its own commands, in its folder, a few items at a time,
 // then the after steps; every start and outcome goes to the run log (runlog.ts), every command's output to its
 // log file. Used by the window (through api.ts) and by the command line (app/cli.ts, the evening timer).
+//
+// Two runs may go at once in a project, never two of the same kind (runlog.ts, the locks): one taking items
+// and one doing the end steps alone (Run on an end box). An items run that reaches its end steps while the
+// other holds the end lock waits for it, so a build never overlaps another.
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { closeSync, openSync, readFileSync } from "node:fs";
@@ -9,8 +13,10 @@ import {
   appendEvent,
   endRunLog,
   ALSO_AFTER,
+  CHAIN,
   ITEM_END,
   type Lock,
+  type LockKind,
   logFile,
   newRunId,
   type Outcome,
@@ -21,11 +27,12 @@ import {
   type RunInfo,
   startRunLog,
   takeLock,
+  WAIT_END,
 } from "./runlog.ts";
 import { setAside } from "./aside.ts";
 import { eventsFile, readReported, workflowEnv } from "./events.ts";
 import { effective, settingsEnv } from "./settings.ts";
-import { computeState, nextStepIndex } from "./state.ts";
+import { chainOf, computeState, nextStepIndex } from "./state.ts";
 
 export type RunRequest = {
   /**
@@ -48,10 +55,13 @@ export type RunRequest = {
 
 export type RunHandle = {
   runId: string;
+  dir: string;
+  /** "end" for a run of the end steps alone (afterFrom), "items" for any other: the lock it holds. */
+  kind: LockKind;
   finished: Promise<void>;
   stop(): void;
   /**
-   * Run on an end box while this run goes (one run per project): this run also does that end step, and the
+   * Run on an end box while this run goes (one of each kind per project): this run also does that end step, and the
    * Auto ones after it, once its items are through, even if its own Auto is off and no item finished.
    * False when it is too late (the run is at that step or past it).
    */
@@ -69,16 +79,22 @@ export const WAIT_CODE = 75;
 const ERROR_LINES = 12;
 const ERROR_CHARS = 1500;
 
-/** Runs going on in this process, by project folder: the window's Stop reaches them here. */
+/** Runs going on in this process, by run id: the window's Stop reaches them here. */
 const active = new Map<string, RunHandle>();
 
-export function activeRun(dir: string): RunHandle | undefined {
-  return active.get(dir);
+/** This process's run of that kind going in a project, if any (at most one of each kind). */
+export function activeRun(dir: string, kind: LockKind): RunHandle | undefined {
+  return [...active.values()].find((r) => r.dir === dir && r.kind === kind);
+}
+
+/** This process's runs going in a project: none, one, or an items run and an end run. */
+export function activeRuns(dir: string): RunHandle[] {
+  return [...active.values()].filter((r) => r.dir === dir);
 }
 
 /** The project folders with a run going in this process (the window asks before quitting over them). */
 export function activeRunDirs(): string[] {
-  return [...active.keys()];
+  return [...new Set([...active.values()].map((r) => r.dir))];
 }
 
 /**
@@ -94,11 +110,15 @@ export async function stopAll(timeoutMs = 8000): Promise<void> {
   ]);
 }
 
-/** Starts a run, or returns the lock of the run already going in this project. */
+/**
+ * Starts a run, or returns the lock of the run of the same kind already going in this project: a run of the
+ * end steps alone takes the end lock only, any other the items lock (and the end lock at its end steps).
+ */
 export function startRun(config: Config, req: RunRequest): RunHandle | { busy: Lock } {
   const { dir } = config;
   const runId = newRunId();
-  const busy = takeLock(dir, runId);
+  const kind: LockKind = req.afterFrom ? "end" : "items";
+  const busy = takeLock(dir, kind, runId);
   if (busy) return { busy };
 
   const eff = effective(config, readSettings(dir));
@@ -112,6 +132,8 @@ export function startRun(config: Config, req: RunRequest): RunHandle | { busy: L
     from: req.from ?? null,
     only: req.only ?? null,
     env,
+    afterFrom: req.afterFrom ?? null,
+    after: eff.after,
   };
   startRunLog(dir, info);
 
@@ -136,13 +158,17 @@ export function startRun(config: Config, req: RunRequest): RunHandle | { busy: L
       appendEvent(dir, runId, { t: Date.now(), step: PLAN, event: "failed", error: (err as Error).message });
     } finally {
       endRunLog(dir, runId);
-      releaseLock(dir, runId);
-      active.delete(dir);
+      // an items run holds the end lock too once at its end steps; releasing a lock checks whose it is
+      releaseLock(dir, kind, runId);
+      releaseLock(dir, "end", runId);
+      active.delete(runId);
     }
   })();
 
   const handle: RunHandle = {
     runId,
+    dir,
+    kind,
     finished,
     stop() {
       if (stopping) return;
@@ -168,7 +194,7 @@ export function startRun(config: Config, req: RunRequest): RunHandle | { busy: L
       return true;
     },
   };
-  active.set(dir, handle);
+  active.set(runId, handle);
   return handle;
 }
 
@@ -197,10 +223,15 @@ async function go(
 
   let ids: string[];
   if (req.afterFrom) {
-    const at = config.after.findIndex((a) => a.id === req.afterFrom);
+    // it holds the end lock already (startRun)
+    const at = Math.max(
+      0,
+      config.after.findIndex((a) => a.id === req.afterFrom),
+    );
     appendEvent(dir, runId, { t: Date.now(), step: PLAN, event: "done", plan: [] });
-    ctx.endAt = Math.max(0, at) - 1; // the ones before it aren't part of this run: too late to ask for them
-    await runAfter(ctx, Math.max(0, at), afterOn);
+    appendEvent(dir, runId, { t: Date.now(), step: CHAIN, event: "done", from: config.after[at]?.id });
+    ctx.endAt = at - 1; // the ones before it aren't part of this run: too late to ask for them
+    await runAfter(ctx, at, afterOn);
     return;
   }
 
@@ -274,18 +305,46 @@ async function go(
   // the items flow like an assembly line (one at Extract while the next is at Fetch)
   await Promise.all(ids.map(runItem));
 
-  if (ctx.stopped()) return runAfter(ctx, config.after.length, afterOn);
-  if (anyFinished) return runAfter(ctx, 0, afterOn);
-  // nothing new finished, but Start also finishes what was cut short: an Auto end step whose last attempt
-  // failed or was stopped (a build interrupted), and the Auto ones after it; and an end step asked for
-  // during the run (Run, and not taken back) goes in any case
-  const redo =
-    req.items === "start"
-      ? config.after.findIndex((a) => afterOn[a.id] && before.after[a.id]?.status === "failed")
-      : -1;
-  const asked = config.after.findIndex((a) => ctx.also.has(a.id));
-  const from = Math.min(...[redo, asked].filter((i) => i >= 0), config.after.length);
+  let from: number;
+  if (ctx.stopped()) from = config.after.length;
+  else if (anyFinished) from = 0;
+  else {
+    // nothing new finished, but Start also finishes what was cut short: an Auto end step whose last attempt
+    // failed or was stopped (a build interrupted), and the Auto ones after it; and an end step asked for
+    // during the run (Run, and not taken back) goes in any case
+    const redo =
+      req.items === "start"
+        ? config.after.findIndex((a) => afterOn[a.id] && before.after[a.id]?.status === "failed")
+        : -1;
+    const asked = config.after.findIndex((a) => ctx.also.has(a.id));
+    from = Math.min(...[redo, asked].filter((i) => i >= 0), config.after.length);
+  }
+  appendEvent(dir, runId, { t: Date.now(), step: CHAIN, event: "done", from: config.after[from]?.id });
+  ctx.endAt = from - 1; // from here on, one before where the chain starts is too late to ask for
+  // its chain does something: it needs the end lock, which a run of the end steps alone (a Build started
+  // with Run) may hold; then it waits, and its items go in the build after that one
+  const does = chainOf(config.after, from, afterOn, ctx.also).length > 0;
+  if (does && !ctx.stopped() && !(await endLock(ctx))) from = config.after.length;
   await runAfter(ctx, from, afterOn);
+}
+
+/**
+ * Takes the end lock for an items run at its end steps, waiting while another run holds it (recorded as
+ * "_wait" lines, so the window says what it waits for). False when the run was stopped meanwhile.
+ */
+async function endLock(ctx: Ctx): Promise<boolean> {
+  const { dir } = ctx.config;
+  if (!takeLock(dir, "end", ctx.runId)) return true;
+  appendEvent(dir, ctx.runId, { t: Date.now(), step: WAIT_END, event: "start" });
+  while (!ctx.stopped()) {
+    await sleep(250);
+    if (!takeLock(dir, "end", ctx.runId)) {
+      appendEvent(dir, ctx.runId, { t: Date.now(), step: WAIT_END, event: "done" });
+      return true;
+    }
+  }
+  appendEvent(dir, ctx.runId, { t: Date.now(), step: WAIT_END, event: "skipped" });
+  return false;
 }
 
 /**

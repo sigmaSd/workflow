@@ -76,8 +76,8 @@ type Snapshot = {
     /** What changed since the user last trusted the project (null: never trusted, all commands are listed). */
     changes: { label: string; before: string | null; after: string | null }[] | null;
   };
-  /** The run going is this app's own (an end step can be added to it). */
-  runHere: boolean;
+  /** The runs going that are this app's own (an end step can be added to them, and taken back). */
+  here: string[];
   settings: {
     values: Record<string, string | number | boolean>;
     atATime: Record<string, number | null>;
@@ -89,8 +89,11 @@ type Snapshot = {
     after: Record<string, StepState>;
     /** found: the ids the source found the last time it ran (minus those set aside). */
     find: StepState & { found: string[] };
-    run: {
+    /** The runs going: none, one, or an items run and an end run (src/state.ts currentRuns). */
+    runs: {
       runId: string;
+      /** "end": the end steps alone (Run on an end box); "items": any other. */
+      kind: "items" | "end";
       by: string;
       started: number;
       total: number;
@@ -98,6 +101,12 @@ type Snapshot = {
       queued: Record<string, number>;
       /** End steps asked for during this run (Run) and not taken back: done at its end. */
       alsoAfter: string[];
+      /** The end steps it does or will do, in order: still to come ("next"), running, or how they ended. */
+      chain: { step: string; status: "next" | "running" | "done" | "failed" | "waiting" }[];
+      /** It reached its end steps. */
+      atEnd: boolean;
+      /** At its end steps, waiting for the other run's (at `step`, null between two) to finish. */
+      waitingFor: { runId: string; step: string | null } | null;
       running: {
         item: string | null;
         step: string;
@@ -105,7 +114,7 @@ type Snapshot = {
         progress: { done: number; total: number; label?: string } | null;
         note: string | null;
       }[];
-    } | null;
+    }[];
   };
 };
 type Trail = {
@@ -135,6 +144,7 @@ type Trail = {
   }[];
 };
 type TextReply = { text: string | null; size: number | null; truncated: boolean };
+type Run = Snapshot["state"]["runs"][number];
 
 const ORDER: StepStatus[] = ["failed", "waiting", "running", "stale", "todo", "done"];
 /** The order of the coloured bar across a step's box: from finished to not started. */
@@ -187,6 +197,15 @@ function put(el: Element, ...children: (Child | Child[])[]): void {
     ...children.flat().filter((c): c is Node | string => c !== null && c !== undefined && c !== false),
   );
 }
+
+/**
+ * The runs going (at most one of each kind, src/runner.ts): the one taking items (Start, a list), which the
+ * item buttons wait for, and the one doing the end steps alone (Run on an end box), which they don't.
+ */
+const itemsRun = (): Run | null => snap?.state.runs.find((r) => r.kind === "items") ?? null;
+const endRun = (): Run | null => snap?.state.runs.find((r) => r.kind === "end") ?? null;
+/** A run of this app (not of a terminal or the timer): it can be asked to do an end step, and to take it back. */
+const isHere = (r: Run) => !!snap?.here.includes(r.runId);
 
 async function api<T>(path: string, body?: unknown): Promise<T> {
   const res = await fetch(
@@ -384,7 +403,7 @@ function placeInside(el: HTMLElement, anchor: DOMRect): void {
  */
 function projectHead(): HTMLElement {
   const p = snap?.project;
-  const canRun = !!p?.trusted && !snap?.state.run;
+  const canRun = !!p?.trusted && !itemsRun();
   return h(
     "div",
     { class: "diagram-head" },
@@ -470,11 +489,12 @@ async function runItems(
   }
 }
 
-async function stop(): Promise<void> {
+/** Stop in a run's part of the run bar: that run only (the other one, if any, goes on). */
+async function stop(runId: string): Promise<void> {
   if (!snap) return;
-  pending = { kind: "stop", since: Date.now() };
+  pending = { kind: "stop", since: Date.now(), runId };
   render(); // "Stopping…" now: the commands take a moment to end
-  await api("/api/stop", { dir: snap.project.dir }).catch((err) => {
+  await api("/api/stop", { dir: snap.project.dir, runId }).catch((err) => {
     pending = null;
     render();
     fail(err);
@@ -718,7 +738,7 @@ function chips(step: string): HTMLElement {
 
 /** What runs at a step now, for its box: busy or not, and the progress when a single one reports it. */
 function busyAt(step: string): { busy: boolean; progress: number | null } {
-  const at = snap!.state.run?.running.filter((r) => r.step === step) ?? [];
+  const at = snap!.state.runs.flatMap((r) => r.running).filter((r) => r.step === step);
   const one = at.length === 1 ? at[0].progress : null;
   return { busy: at.length > 0, progress: one ? one.done / one.total : null };
 }
@@ -841,12 +861,15 @@ function boxLog(step: string, st: StepState): HTMLElement | null {
   );
 }
 
-/** The arrow into a step, with the pile of items of this run waiting their turn for it. */
-function arrow(into: string, cut = false): HTMLElement {
-  const n = snap!.state.run?.queued[into] ?? 0;
+/**
+ * The arrow into a step, with the pile of items of this run waiting their turn for it. `cut`: the chain of
+ * end steps is cut there (dashed); `path`: a run going passes along it (in the accent colour).
+ */
+function arrow(into: string, cut = false, path = false): HTMLElement {
+  const n = itemsRun()?.queued[into] ?? 0;
   return h(
     "div",
-    { class: `arrow${cut ? " cut" : ""}`, "data-into": into },
+    { class: `arrow${cut ? " cut" : ""}${path ? " path" : ""}`, "data-into": into },
     // a dashed arrow where the chain of end steps is cut (the step before it is switched off)
     h("span", { class: "arrow-glyph", "aria-hidden": "true" }, cut ? "⇢" : "→"),
     n
@@ -884,26 +907,32 @@ let drawn = "";
  * A click on Start or Stop shows at once ("Starting…", "Stopping…", the button disabled), without waiting for
  * the next snapshot to bring the run's new state; cleared when it does, or after a few seconds anyway.
  */
-let pending: { kind: "start" | "stop"; since: number } | null = null;
+let pending: { kind: "start" | "stop"; since: number; runId?: string } | null = null;
 const PENDING_MS = 10_000;
 
 function settlePending(next: Snapshot): void {
   if (!pending) return;
-  const started = pending.kind === "start" && next.state.run;
-  const stopped = pending.kind === "stop" && !next.state.run;
+  const started = pending.kind === "start" && next.state.runs.some((r) => r.kind === "items");
+  const stopped = pending.kind === "stop" && !next.state.runs.some((r) => r.runId === pending!.runId);
   if (started || stopped || Date.now() - pending.since > PENDING_MS) pending = null;
 }
 
 function renderDiagram(force = true): void {
   const { project: p, state, settings } = snap!;
-  const run = state.run;
   const key = JSON.stringify([
     p,
     settings,
     state.counts,
     state.find,
     state.after,
-    run && [snap!.runHere, run.queued, run.alsoAfter, run.running.map((r) => [r.item, r.step, r.progress])],
+    snap!.here,
+    state.runs.map((r) => [
+      r.kind,
+      r.queued,
+      r.alsoAfter,
+      r.chain,
+      r.running.map((x) => [x.item, x.step, x.progress]),
+    ]),
     filter,
     live && [live.runId, live.item, live.step],
     pending?.kind,
@@ -961,8 +990,8 @@ function renderDiagram(force = true): void {
         boxAttrs("box", { step: s.id }, s.id, tint),
         mixBar(s.id),
         boxHead(s.label, s, s.id, null),
-        !p.find && i === 0 && (state.run?.queued[s.id] ?? 0) > 0
-          ? boxHint(S.waitingTurn(state.run!.queued[s.id], noun(state.run!.queued[s.id])))
+        !p.find && i === 0 && (itemsRun()?.queued[s.id] ?? 0) > 0
+          ? boxHint(S.waitingTurn(itemsRun()!.queued[s.id], noun(itemsRun()!.queued[s.id])))
           : null,
         boxHint(s.hint),
         chips(s.id),
@@ -981,15 +1010,25 @@ function renderDiagram(force = true): void {
   // of their own under the steps, joined to the last step by a line (drawConnectors)
   const after: HTMLElement[] = [];
   // the end steps are a chain (src/runner.ts runAfter): the first one switched off cuts it, so the ones after
-  // it won't run even with Auto on (until one is asked for by name, which starts the chain again)
+  // it won't run even with Auto on (until one is asked for by name, which starts the chain again). That is
+  // what the boxes say when no run is going to do them; the ones a run going does or will do (its chain,
+  // src/state.ts) show that instead: never dimmed, solid arrows, the path it takes in the accent colour
+  const chains = state.runs.map((r) => r.chain.map((c) => c.step));
+  const inRun = (id: string) => chains.some((c) => c.includes(id));
+  const nextInRun = (id: string) =>
+    state.runs.some((r) => r.chain.some((c) => c.step === id && c.status === "next"));
+  // between two end steps one after the other in a run's chain
+  const onPath = (from: string, to: string) =>
+    chains.some((c) => c.includes(from) && c[c.indexOf(from) + 1] === to);
   let offBy: string | null = null;
   p.after.forEach((a, i) => {
     const st = state.after[a.id];
     const on = settings.after[a.id];
-    // Run during this app's run: that run does it at its end (src/runner.ts alsoAfter), until taken back
-    const queued = !!run?.alsoAfter.includes(a.id);
-    const blocked = offBy !== null && on && !queued;
-    if (i > 0) after.push(arrow(a.id, offBy !== null && !queued));
+    // Run during a run: that run does it (src/runner.ts alsoAfter), until taken back
+    const askedOf = state.runs.find((r) => r.alsoAfter.includes(a.id)) ?? null;
+    const doing = inRun(a.id);
+    const blocked = offBy !== null && on && !doing;
+    if (i > 0) after.push(arrow(a.id, offBy !== null && !doing, onPath(p.after[i - 1].id, a.id)));
     after.push(
       h(
         "div",
@@ -998,7 +1037,7 @@ function renderDiagram(force = true): void {
           `box after${blocked ? " blocked" : ""}`,
           { after: a.id },
           a.id,
-          on && !blocked ? st.status : null,
+          (on || doing) && !blocked ? st.status : null,
         ),
         boxHead(a.label, a, a.id, st.status),
         boxHint(a.hint),
@@ -1017,12 +1056,13 @@ function renderDiagram(force = true): void {
           p.settings.filter((x) => x.step === a.id),
           null,
         ),
-        queued
+        askedOf
           ? h(
               "div",
               { class: "hint queued" },
-              S.runsAfterBatch,
-              snap!.runHere
+              // asked of an items run: after its items; of a run of the end steps: after the one it is at
+              askedOf.kind === "items" ? S.runsAfterBatch : S.nextInRun,
+              isHere(askedOf)
                 ? h(
                     "button",
                     { class: "link", title: S.cancelHelp, onclick: () => void cancelAlso(a.id) },
@@ -1030,14 +1070,21 @@ function renderDiagram(force = true): void {
                   )
                 : null,
             )
-          : null,
-        h("div", { class: "after-controls" }, autoSwitch(a.id, on), endRunButton(a.id, queued)),
+          : nextInRun(a.id)
+            ? // running now in one run and still to come in the other: "next" alone would read as this one
+              busyAt(a.id).busy
+              ? h("div", { class: "hint queued", title: S.againAfterHelp }, S.againAfter)
+              : h("div", { class: "hint queued", title: S.nextInRunHelp }, S.nextInRun)
+            : null,
+        h("div", { class: "after-controls" }, autoSwitch(a.id, on), endRunButton(a.id, !!askedOf)),
         strip(a.id),
       ),
     );
-    if (queued) offBy = null;
+    if (doing) offBy = null;
     else if (!on && offBy === null) offBy = a.label;
   });
+  // the line from the last step into the end steps: on the path of an items run whose chain starts there
+  const thenPath = state.runs.some((r) => r.kind === "items" && r.chain[0]?.step === p.after[0]?.id);
   flowUnits = after.length ? [boxes, after] : [boxes];
   perLane = 0; // new boxes: laid out afresh
   const svg = document.createElementNS(SVG, "svg");
@@ -1061,7 +1108,12 @@ function renderDiagram(force = true): void {
       after.length
         ? [
             h("div", { class: "flow then" }),
-            h("span", { class: "then-label" }, S.thenLabel, about(S.thenAbout(noun(2)), S.thenLabel)),
+            h(
+              "span",
+              { class: `then-label${thenPath ? " path" : ""}` },
+              S.thenLabel,
+              about(S.thenAbout(noun(2)), S.thenLabel),
+            ),
           ]
         : null,
     ),
@@ -1153,10 +1205,12 @@ function drawConnectors(flows: HTMLElement): void {
   const svg = flows.querySelector(":scope > svg");
   if (!svg) return;
   const box = flows.getBoundingClientRect();
+  // two sets of lines: the plain ones, and those on the path of a run going (its arrows say so: .path)
   const lines: string[] = [];
+  const path: string[] = [];
   for (const t of turns) {
     const line = elbow(t.from.getBoundingClientRect(), t.to.getBoundingClientRect(), box);
-    lines.push(line.d);
+    (t.arrow.classList.contains("path") ? path : lines).push(line.d);
     t.arrow.style.left = `${line.x2 + 6}px`;
     t.arrow.style.top = `${line.y2 - 3}px`;
   }
@@ -1165,13 +1219,17 @@ function drawConnectors(flows: HTMLElement): void {
   const first = flowUnits[1]?.[0];
   if (label && last && first) {
     const line = elbow(last.getBoundingClientRect(), first.getBoundingClientRect(), box);
-    lines.push(line.d);
+    (label.classList.contains("path") ? path : lines).push(line.d);
     label.style.left = `${(line.x1 + line.x2) / 2}px`;
     label.style.top = `${line.mid}px`;
   }
-  const path = document.createElementNS(SVG, "path");
-  path.setAttribute("d", lines.join(" "));
-  svg.replaceChildren(path);
+  const draw = (d: string[], cls: string | null) => {
+    const el = document.createElementNS(SVG, "path");
+    el.setAttribute("d", d.join(" "));
+    if (cls) el.setAttribute("class", cls);
+    return el;
+  };
+  svg.replaceChildren(draw(lines, null), draw(path, "path"));
 }
 
 /**
@@ -1220,24 +1278,32 @@ function autoSwitch(step: string, on: boolean): HTMLElement {
 }
 
 /**
- * An end box's Run, always called that: with no run going it runs the step now (and the Auto ones after it);
- * during this app's own run it asks that run to do it once its items are through (src/runner.ts alsoAfter),
- * which the box then says, with Cancel. A run from a terminal or the timer can't be asked: disabled, and
- * the tooltip says why (on a wrapper: a disabled button gets no pointer events in every engine).
+ * An end box's Run, always called that: with no run going it runs the step now (and the Auto ones after it).
+ * During this app's items run it asks that run to do it once its items are through (src/runner.ts
+ * alsoAfter), which the box then says, with Cancel; during this app's run of the end steps alone, it asks
+ * that one to do it after the one it is at. An items run from a terminal or the timer can't be asked:
+ * disabled, and the tooltip says why (on a wrapper: a disabled button gets no pointer events in every engine).
  */
-function endRunButton(step: string, queued: boolean): HTMLElement {
+function endRunButton(step: string, asked: boolean): HTMLElement {
   const p = snap!.project;
-  const run = snap!.state.run;
-  const other = !!run && !snap!.runHere;
+  const items = itemsRun();
+  const end = endRun();
+  // the run Run would ask: this app's items run, else this app's end run
+  const other = items ? !isHere(items) : !!end && !isHere(end);
+  const doing = !!end && !items && end.chain.some((c) => c.step === step);
   const why = !p.trusted
     ? S.trustFirst
     : other
       ? S.otherRun
-      : queued
+      : asked
         ? S.alreadyAsked
-        : run
-          ? S.runAfterBatchHelp
-          : S.runHelp;
+        : doing
+          ? S.nextInRunHelp
+          : items
+            ? S.runAfterBatchHelp
+            : end
+              ? S.runNextHelp
+              : S.runHelp;
   return h(
     "span",
     { title: why },
@@ -1245,7 +1311,7 @@ function endRunButton(step: string, queued: boolean): HTMLElement {
       "button",
       {
         class: "small",
-        disabled: !p.trusted || other || queued,
+        disabled: !p.trusted || other || asked || doing,
         "aria-description": why,
         onclick: async () => {
           const r = await api<{ busy?: unknown }>("/api/run", { dir: p.dir, afterFrom: step }).catch(fail);
@@ -1268,37 +1334,83 @@ async function cancelAlso(step: string): Promise<void> {
 
 // ---------------------------------------------------------------------------------------------- run bar
 
+/**
+ * The run bar: one part per run going (an items run, a run of the end steps alone, or both), each with its
+ * progress, what runs now (Live opens it in the inspector) and its own Stop.
+ */
 function renderRunbar(): void {
   const el = $("runbar");
-  const run = snap!.state.run;
-  el.hidden = !run;
-  if (!run) return;
-  const label = (r: { item: string | null; step: string }) => {
-    const step =
-      [...snap!.project.steps, ...snap!.project.after].find((s) => s.id === r.step)?.label ??
-      (r.step === "find" ? (snap!.project.find?.label ?? r.step) : r.step);
-    return r.item ? `${r.item} · ${step}` : step;
-  };
-  const pct = run.total ? Math.round((100 * run.finished) / run.total) : 0;
-  put(
-    el,
+  const runs = snap!.state.runs;
+  el.hidden = !runs.length;
+  if (!runs.length) return;
+  put(el, runs.map(runPart));
+}
+
+const stepName = (id: string) =>
+  [...snap!.project.steps, ...snap!.project.after].find((s) => s.id === id)?.label ??
+  (id === "find" ? (snap!.project.find?.label ?? id) : id);
+
+/** A run's chain of end steps and where it is in it: "Commit → Build → Publish · step 2 of 3". */
+function chainText(run: Run): string {
+  const at = run.chain.findIndex((c) => c.status === "running" || c.status === "next");
+  const n = at < 0 ? run.chain.length : at + 1;
+  return `${run.chain.map((c) => stepName(c.step)).join(" → ")} · ${S.stepOf(n, run.chain.length)}`;
+}
+
+function runPart(run: Run): HTMLElement {
+  const label = (r: { item: string | null; step: string }) =>
+    r.item ? `${r.item} · ${stepName(r.step)}` : stepName(r.step);
+  const ended = run.chain.filter((c) => c.status !== "next" && c.status !== "running").length;
+  let pct: number;
+  const what: Child[] = [];
+  if (run.kind === "end") {
+    // the end steps alone: where it is in its chain (a step's own progress is on its row below)
+    pct = run.chain.length ? Math.round((100 * ended) / run.chain.length) : 0;
+    what.push(chainText(run));
+  } else {
+    pct = run.total ? Math.round((100 * run.finished) / run.total) : 0;
+    what.push(run.total ? S.progress(run.finished, run.total, noun(run.total)) : S.findingItems);
+    // at its end steps: waiting for the other run's to finish, or where it is in its own chain
+    if (run.waitingFor)
+      what.push(
+        ` · ${run.waitingFor.step ? S.waitingFor(stepName(run.waitingFor.step)) : S.waitingForOther}`,
+      );
+    else if (run.atEnd && run.chain.length) what.push(` · ${chainText(run)}`);
+  }
+  // an end run building while this run's items go: what they finish goes in the next one, not this one
+  const building = endRun()?.running.find((r) => !r.item);
+  const later = run.kind === "items" && !run.atEnd && building;
+  const stopping = pending?.kind === "stop" && pending.runId === run.runId;
+  return h(
+    "div",
+    { class: "run-part", "data-kind": run.kind },
     h(
       "div",
       { class: "runbar-head" },
       h("b", {}, S.runningNow),
       h("span", { class: "muted" }, ` ${S.by[run.by] ?? ""} · ${S.ago(Date.now() - run.started)}`),
       h("span", { class: "grow" }),
-      run.total
-        ? h("span", {}, S.progress(run.finished, run.total, noun(run.total)))
-        : h("span", {}, S.findingItems),
+      h("span", {}, what),
       // here rather than in the top bar (the window's title bar): Stop shows only while there is a run
       h(
         "button",
-        { class: "danger small stop", title: S.stopHelp, disabled: pending?.kind === "stop", onclick: stop },
-        pending?.kind === "stop" ? S.stopping : S.stop,
+        {
+          class: "danger small stop",
+          title: run.kind === "end" ? S.stopEndHelp : S.stopHelp,
+          disabled: stopping,
+          onclick: () => void stop(run.runId),
+        },
+        stopping ? S.stopping : S.stop,
       ),
     ),
     h("div", { class: "progress" }, h("div", { style: `width:${pct}%` })),
+    later
+      ? h(
+          "div",
+          { class: "hint later", title: S.nextBuildHelp(stepName(building.step)) },
+          S.nextBuild(noun(2), stepName(building.step)),
+        )
+      : null,
     h(
       "div",
       { class: "now" },
@@ -1532,7 +1644,7 @@ function selectionButtons(): HTMLElement[] {
         "button",
         {
           class: "small primary",
-          disabled: !p.trusted || !!snap!.state.run,
+          disabled: !p.trusted || !!itemsRun(),
           title: p.trusted ? S.runShownHelp(noun(2)) : S.trustFirst,
           onclick: () => {
             if (n > 10 && !confirm(S.runShownConfirm(n, noun(n), null))) return;
@@ -1560,7 +1672,7 @@ function runShownButton(list: Item[]): HTMLElement | null {
     "button",
     {
       class: "small primary run-shown",
-      disabled: !p.trusted || !!snap.state.run,
+      disabled: !p.trusted || !!itemsRun(),
       title: p.trusted ? S.runShownHelp(noun(2)) : S.trustFirst,
       onclick: () => {
         if (n > 10 && !confirm(S.runShownConfirm(n, noun(n), stepLabel))) return;
@@ -1685,7 +1797,7 @@ async function renderDetail(): Promise<void> {
     () => null,
   );
   if (!trail || trail.id !== openItem || !snap) return;
-  const busy = !p.trusted || !!snap.state.run;
+  const busy = !p.trusted || !!itemsRun();
   el.hidden = false;
   el.classList.remove("step-view");
   putPanel(
@@ -1838,7 +1950,7 @@ function whatNow(id: string, step: Snapshot["project"]["steps"][number], st: Ste
       "button",
       {
         class: "small primary",
-        disabled: !p.trusted || !!snap!.state.run,
+        disabled: !p.trusted || !!itemsRun(),
         title: from !== step.id ? S.runAgainFromHelp(step.label, fromLabel) : undefined,
         onclick: () => void runItems([id], from),
       },
@@ -2031,14 +2143,10 @@ function placeLive(): void {
   l.pre.scrollTop = l.stick ? l.pre.scrollHeight : l.scroll;
 }
 
-/** Still running? (from the latest snapshot: the run going on now, and this item's step in it) */
+/** Still running? (from the latest snapshot: its run still going, and this item's step in it) */
 function liveRunning(l: Live): boolean {
-  const run = snap?.state.run;
-  return (
-    !!run &&
-    run.runId === l.runId &&
-    run.running.some((r) => r.step === l.step && (r.item ?? null) === l.item)
-  );
+  const run = snap?.state.runs.find((r) => r.runId === l.runId);
+  return !!run && run.running.some((r) => r.step === l.step && (r.item ?? null) === l.item);
 }
 
 async function pull(token: number): Promise<void> {

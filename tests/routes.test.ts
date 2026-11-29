@@ -81,7 +81,7 @@ test("api: a project must be opened before it is served, and trusted before anyt
 
   const run = await call("POST", "/api/run", { dir, items: ["a"] });
   expect(run?.data.runId).toMatch(/^\d{8}-\d{6}-/);
-  for (let i = 0; i < 50 && (await call("GET", `/api/state?${qs(dir)}`))?.data.state.run; i++)
+  for (let i = 0; i < 50 && (await call("GET", `/api/state?${qs(dir)}`))?.data.state.runs.length; i++)
     await new Promise((r) => setTimeout(r, 50));
   const state = (await call("GET", `/api/state?${qs(dir)}`))?.data;
   expect(state?.state.items[0]).toMatchObject({ id: "a", status: "done" });
@@ -111,7 +111,7 @@ test("api: outputs and logs are served only as declared, never other files", asy
   const { data } = (await call("POST", "/api/projects/open", { dir }))!;
   await call("POST", "/api/projects/trust", { dir, hash: data.hash });
   const { data: run } = (await call("POST", "/api/run", { dir, items: ["b"] }))!;
-  for (let i = 0; i < 50 && (await call("GET", `/api/state?${qs(dir)}`))?.data.state.run; i++)
+  for (let i = 0; i < 50 && (await call("GET", `/api/state?${qs(dir)}`))?.data.state.runs.length; i++)
     await new Promise((r) => setTimeout(r, 50));
 
   const file = await call("GET", `/api/file?${qs(dir)}&id=b&step=make&output=0`);

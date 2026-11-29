@@ -26,7 +26,8 @@ export const S = {
   startHelp:
     "Runs the workflow from the beginning: its first box looks for new items (when it has one), then the new ones and every unfinished one go through the steps, and the steps at the end follow. The same as the evening timer.",
   runSelected: (n: number, noun: string) => `Run the ${n} selected ${noun}`,
-  stopHelp: "Stops the commands running now. Start picks up where it stopped.",
+  stopHelp: "Stops this run's commands running now. Start picks up where it stopped.",
+  stopEndHelp: "Stops this run of the steps at the end. Run on a box starts them again.",
   clearSelection: "Clear",
   stop: "Stop",
   busy: "A run is already going in this project.",
@@ -54,6 +55,12 @@ export const S = {
     "The run going now does this step, and the Auto ones after it, once its items are through: even if this one isn't on Auto, and even if no item finished.",
   wontRun: (step: string) => `Won't run: ${step} is off`,
   runsAfterBatch: "Runs after this batch",
+  nextInRun: "Next in this run",
+  nextInRunHelp: "The run going now does this step, once the ones before it in its chain are done.",
+  againAfter: "Again after this, for the other run",
+  againAfterHelp:
+    "Two runs are going: this step runs now for one of them, and again for the other once it is over, so that run's work goes in too.",
+  runNextHelp: "The run going now does this step too, after the one it is at, and the Auto ones after it.",
   alreadyAsked: "The run going now does this step once its items are through. Cancel to take it back.",
   cancelHelp: "Take it back: the run going now leaves this step to its Auto switch.",
   otherRun:
@@ -110,6 +117,12 @@ export const S = {
   runningNow: "Running",
   progress: (done: number, total: number, noun: string) => `${done} of ${total} ${noun}`,
   findingItems: "Finding new items…",
+  stepOf: (n: number, m: number) => `step ${n} of ${m}`,
+  waitingFor: (step: string) => `Waiting for ${step} to finish before its own end steps`,
+  waitingForOther: "Waiting for the other run's end steps to finish before its own",
+  nextBuild: (noun: string, step: string) => `These ${noun} go in the next ${step.toLowerCase()}`,
+  nextBuildHelp: (step: string) =>
+    `${step} is already under way in a run of its own. This run's steps at the end wait for it to finish, then run with what this run did.`,
 
   runFromHere: "Run from here",
   whatNow: "What now?",

@@ -86,7 +86,8 @@ Decided with the user (29 Nov 2026):
   (or it was asked for by name) and the one before it ran. The first one switched off cuts the chain: the
   ones after it are skipped even with Auto on, and the window says so on their boxes (dimmed, "Won't run:
   Commit is off", a dashed arrow into them). One asked for by name (Run, or "Runs after this batch") starts
-  the chain again from itself; a failure ends it whatever comes after.
+  the chain again from itself; a failure ends it whatever comes after. Those cues are for the end steps no
+  run is going to do: while a run goes, the boxes show its own chain instead (the window, below).
 - A step may say `"retryFrom": "<earlier step>"`: when it failed, a retry starts there (a check of a model's
   reply fails the same way until the reply is made again).
 - A step's **script** (the find step's and end steps' too) is what the script button on its box opens, in the
@@ -130,10 +131,18 @@ All under `<project>/.workflow/` (the project's `.gitignore` gets a line):
   model as the window.
 - `aside.json`: the items set aside, `{ "<id>": { "reason", "t", "by": "you" | "<step id>" } }`. In the
   project for the same reason: the evening timer leaves them alone too.
-- `runs/<runId>.jsonl`: one line per event `{ t, item?, step, event: "start"|"done"|"waiting"|"failed"|"skipped", code?, ms?, error?, note?, outputs?, gone? }`, plus a first line describing the run (who started it, items, from-step, settings). The source's "done" event carries the ids it `found` (and its note); bookkeeping lines (`_plan`, `_item`, `_also`) feed the run bar and the boxes.
+- `runs/<runId>.jsonl`: one line per event `{ t, item?, step, event: "start"|"done"|"waiting"|"failed"|"skipped", code?, ms?, error?, note?, outputs?, gone? }`, plus a first line describing the run (who started it, items, from-step, `afterFrom` for a run of the end steps alone, settings, and the end steps' Auto switches at its start, which it goes by to the end). The source's "done" event carries the ids it `found` (and its note); bookkeeping lines feed the run bar and the boxes: `_plan` (its items), `_item` (an item left the run), `_also` (an end step asked for or taken back), `_chain` (it reached its end steps: where its chain starts, `from`), `_wait` (waiting for the end lock: "start", then "done" once it has it).
 - `logs/<runId>/<item>.<step>.log` (after steps: `_.<step>.log`): the command's whole output.
-- `run.lock`: `{ pid, runId, started }` while a run is going: one run at a time per project, whoever
-  started it; a lock whose pid is gone is stale and removed.
+- Two locks, `{ pid, runId, started, kind }`, whoever started the run (the window, a terminal, the timer): one
+  run of each kind at a time per project (30 Nov 2026: episodes and a build can go at the same time, never
+  two builds).
+  - `run.lock`, the **items** lock: held by a run that takes items (Start, failed, unfinished, a list of ids,
+    from/only) from its start. It keeps the old single lock's name, so a Workflow from before (a window not
+    restarted yet) still sees such a run as busy; a `run.lock` without `kind` (written by that older
+    version) holds both locks.
+  - `end.lock`, the **end** lock: held by a run doing end steps. A run of the end steps alone (Run on an
+    end box) takes only this one; an items run takes it when it reaches its end steps (and has one to do).
+  - A lock whose pid is gone is stale: ignored, and replaced by the next run.
 
 Kept: the last 50 runs and their logs (older ones deleted when a run starts).
 
@@ -150,17 +159,34 @@ Kept: the last 50 runs and their logs (older ones deleted when a run starts).
   - Every item sets off at once; each step's gate lets `atATime` through at a time, `pauseBetween` apart.
   - Then the after steps on Auto, in order, if at least one item went through the last step; a failed one
     skips the rest. Run on an end box runs only the after steps, from that one.
-  - Run while this app's own run goes (one run per project) joins it instead: `RunHandle.alsoAfter` has
+  - **Two runs at once** (the user, 30 Nov 2026): an items run and a run of the end steps alone can go
+    together, never two of the same kind (the locks, above). So during a Build started with Run, Start
+    begins its episodes at once. When an items run reaches its end steps and its chain does something, it
+    takes the end lock; if the other run holds it, it **waits** (a `_wait` line; the run bar says "Waiting
+    for Build to finish before its own end steps"), then runs its own chain: its episodes go in that next
+    build, and two builds never overlap. Stopped while waiting, it skips its end steps. A second items run,
+    or a second end run, is refused (busy), from the window as from the command line.
+  - Run on an end box while this app's items run goes joins it instead: `RunHandle.alsoAfter` has
     that run also do the end step, and the Auto ones after it, once its items are through, even with its
     Auto off and even if no item finished (recorded as an `_also` line, event "done"; the box says "Runs
-    after this batch"). Too late (the run is at that step or past it), or a run from a terminal: busy.
+    after this batch"). Too late (the run is at that step or past it), or an items run from a terminal:
+    busy (it does its own end steps). With no items run, during this app's run of the end steps alone, Run
+    joins that one the same way, for a step it hasn't reached ("Next in this run").
+  - **A run's chain** (`CurrentRun.chain`, src/state.ts): the end steps a run going does or will do, worked
+    out from its run log by the runner's own rule (`chainOf`): where its chain starts (its `_chain` line once
+    at its end steps; before that, predicted: from the first end step when an item may still go through the
+    last step, else from the first one asked for), the steps asked for (`_also`, `afterFrom`), the switches
+    it started with, and what it did already (a failure ends it). Chosen over having the runner write the
+    whole plan: the steps asked for and taken back during the run change it, and the window shows it before
+    the run gets there.
   - Cancel under "Runs after this batch" takes it back: `RunHandle.cancelAlso` (`POST /api/run/also/cancel
     {dir, step}`) removes it from the run's set, and an `_also` line with event "skipped" tells the window
     (the latest line for a step wins). Only before that end step has started: the runner reads the set as
     each end step comes up; after that, too late (409 `{tooLate}`). The step is then left to its Auto
     switch.
 - Each command in its own process group (`detached`), so Stop kills it and whatever it started (codex,
-  claude, yt-dlp).
+  claude, yt-dlp). Stop right after a start still reaches it: a command not yet in its own group gets the
+  signal by its pid, and one about to start when Stop came isn't started (or is ended at once).
 - Used by the window (through the server) and by the command line (`workflow run <folder>`: Start), which
   the evening timer can call instead of a shell script.
 
@@ -173,7 +199,8 @@ through the shell RPC channel.
 API (all JSON, project = its folder path):
 
 - `GET /api/projects`: recent projects. `POST /api/projects/open {dir}`: reads its `workflow.json`.
-- `GET /api/state?project=`: config, items with per-step status, counts, the current run.
+- `GET /api/state?project=`: config, items with per-step status, counts, the runs going (`state.runs`: each
+  with its `kind`, progress, chain, and what it waits for), and which of them are this app's (`here`).
 - `GET /api/events?project=`: Server-Sent Events, `state` whenever something changed (the server checks the
   run log and the `done` files' times every second while a window listens).
 - `GET /api/item?project=&id=`: the item's trail: each step's attempts (from the run logs), outputs (path,
@@ -182,8 +209,9 @@ API (all JSON, project = its folder path):
   pretty-printed by the page). Only paths declared in `workflow.json`.
 - `GET /api/log?project=&run=&id=&step=`: a step's log (`&from=<byte>`: only what came since).
 - `POST /api/run {project, items, from?, only?}` (or `{afterFrom}`: the end steps from that one; during
-  this app's run it joins that run: `{added: true}`), `POST /api/run/also/cancel {dir, step}` (takes that
-  back: `{cancelled: true}`, or 409 `{tooLate: true}`), and `POST /api/stop {project}`.
+  this app's items run, or with none its run of the end steps, it joins that run: `{added: true}`), `POST
+  /api/run/also/cancel {dir, step}` (takes that back: `{cancelled: true}`, or 409 `{tooLate: true}`), and
+  `POST /api/stop {dir, runId?}` (that run; without `runId`, every run going in the project).
 - `POST /api/open {dir, step?}`: opens workflow.json (no step) or a step's script in the user's default app
   (src/shell.ts `openPath`, Electron's `shell.openPath`; outside Electron it answers `opened: false` and the
   window says so). Nothing else: an unknown step or one without a script is refused.
@@ -237,7 +265,16 @@ hash of the trusted file is kept in the app's settings.
   - **Run**: with no run going, runs it now (and the Auto ones after it); during this app's run, asks that
     run to do it after its items, and the box then says **"Runs after this batch"** with **Cancel**
     (Runner, above). A run from a terminal or the timer can't be asked: Run is disabled, its tooltip says
-    why.
+    why. During a run of the end steps alone, Start and the item buttons stay enabled (two runs at once,
+    above).
+- **The runs' chains on the end boxes** (the user, 30 Nov 2026): while a run does (or will do) end steps,
+  the boxes in its chain (src/state.ts, above) are never dimmed nor "Won't run", the arrows into them are
+  solid, and those still to come say **"Next in this run"** (a box running now for one run and still to
+  come for the other: "Again after this, for the other run"); the ones it skips keep their normal look.
+  The automatic-chain cues (dimmed, "Won't run: X is off", dashed ⇢) are only for end steps no run is
+  going to do. **Its path** is drawn in the accent colour: the arrows between two end steps one after the
+  other in a run's chain, the lines between lanes on it, and the "once at the end" line when an items
+  run's chain starts at the first end box. Colour only, no animation (beyond the dots that already fly).
 - **Items** list: id, title, a dot per step, the last error or note (cut short before the title is, and no
   "2 min ago" column on a narrow content: no row wider than the content); filters (all, unfinished, failed,
   waiting, running, out of date, set aside with its count, and a box's count or the source's "new"),
@@ -274,7 +311,12 @@ hash of the trusted file is kept in the app's settings.
   inspector's own view ("Build log", with its whole error and Close; the log fills its height). Every "Log"
   link opens there.
 - While a run goes: a bar with progress (items done / total), what is running now (Live opens that item and
-  its running step's log in the inspector), and Stop.
+  its running step's log in the inspector), and Stop. With two runs, two parts, the items run first, each
+  with its own Stop (that run only; quitting stops both). A run of the end steps alone says its chain and
+  where it is ("Commit → Build → Publish · step 2 of 3", with the running step's own progress on its row);
+  an items run at its end steps says the same after its items' progress, or "Waiting for Build to finish
+  before its own end steps". While an end run builds and an items run's episodes go, the items run's part
+  says "These episodes go in the next build".
 - The diagram is drawn again only when something it shows changed: during a run the snapshot changes every
   second (each new output line), and a box redrawn under the pointer swallowed clicks.
 

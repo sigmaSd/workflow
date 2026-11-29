@@ -28,8 +28,8 @@ import {
   ID_RE,
   loadConfig,
 } from "./config.ts";
-import { logFile, readLock, readRuns, readSettings, writeSettings } from "./runlog.ts";
-import { activeRun, type RunRequest, startRun } from "./runner.ts";
+import { logFile, readLock, readLocks, readRuns, readSettings, writeSettings } from "./runlog.ts";
+import { activeRun, activeRuns, type RunRequest, startRun } from "./runner.ts";
 import { cleanValue, effective } from "./settings.ts";
 import { computeState } from "./state.ts";
 import { insideProject } from "./events.ts";
@@ -216,13 +216,19 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         // Run on an end box: only the steps at the end, from that one
         const afterFrom = str(body.afterFrom);
         if (afterFrom) {
+          const { dir } = p.config;
           if (!p.config.after.some((a) => a.id === afterFrom)) return json({ error: "bad run request" }, 400);
-          // during this app's run: that run does it at its end (a run from a terminal can't be asked: busy)
-          const going = activeRun(p.config.dir);
-          if (going)
-            return going.alsoAfter(afterFrom)
-              ? json({ added: true, runId: going.runId })
-              : json({ busy: readLock(p.config.dir) }, 409);
+          // during this app's items run: that run does it at its end; during an items run from a terminal,
+          // which can't be asked, busy (it will do its own end steps); during this app's end run, it joins
+          // that one, as long as that one isn't at that step or past it
+          const join = (going: ReturnType<typeof activeRun>) =>
+            going!.alsoAfter(afterFrom)
+              ? json({ added: true, runId: going!.runId })
+              : json({ busy: readLock(dir, going!.kind) }, 409);
+          if (activeRun(dir, "items")) return join(activeRun(dir, "items"));
+          const items = readLock(dir, "items");
+          if (items) return json({ busy: items }, 409);
+          if (activeRun(dir, "end")) return join(activeRun(dir, "end"));
           const h = startRun(p.config, { items: [], afterFrom, by: "window" });
           return "busy" in h ? json({ busy: h.busy }, 409) : json({ runId: h.runId });
         }
@@ -248,24 +254,25 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         if (p instanceof Response) return p;
         const step = str(body.step);
         if (!step || !p.config.after.some((a) => a.id === step)) return json({ error: "bad step" }, 400);
-        const going = activeRun(p.config.dir);
         // nothing to take back (no run of this app, or it wasn't asked for), or it has started: too late
-        return going?.cancelAlso(step) ? json({ cancelled: true }) : json({ tooLate: true }, 409);
+        return activeRuns(p.config.dir).some((r) => r.cancelAlso(step))
+          ? json({ cancelled: true })
+          : json({ tooLate: true }, 409);
       }
       case "POST /api/stop": {
+        // {runId}: that run (Stop in its part of the run bar); without: every run going in the project
         const p = project(str(body.dir));
         if (p instanceof Response) return p;
-        const mine = activeRun(p.config.dir);
-        if (mine) mine.stop();
-        else {
-          // a run from a terminal or the timer: ask that process to stop (it stops its commands on SIGTERM)
-          const lock = readLock(p.config.dir);
-          if (lock && lock.pid !== process.pid) {
-            try {
-              process.kill(lock.pid, "SIGTERM");
-            } catch {
-              /* gone in between */
-            }
+        const runId = str(body.runId);
+        const wanted = (id: string) => runId === null || id === runId;
+        for (const mine of activeRuns(p.config.dir)) if (wanted(mine.runId)) mine.stop();
+        // a run from a terminal or the timer: ask that process to stop (it stops its commands on SIGTERM)
+        for (const lock of readLocks(p.config.dir)) {
+          if (!wanted(lock.runId) || lock.pid === process.pid) continue;
+          try {
+            process.kill(lock.pid, "SIGTERM");
+          } catch {
+            /* gone in between */
           }
         }
         return json({ ok: true });
@@ -360,8 +367,9 @@ function snapshot(config: Config, trusted: boolean, previous: Command[] | null) 
     },
     settings: effective(config, readSettings(config.dir)),
     state,
-    // the run going is this process's own: Run on an end box can join it (RunHandle.alsoAfter)
-    runHere: !!state.run && activeRun(config.dir)?.runId === state.run.runId,
+    // the runs going that are this process's own: Run on an end box can join them (RunHandle.alsoAfter),
+    // Cancel take back what was asked of them
+    here: activeRuns(config.dir).map((r) => r.runId),
   };
 }
 

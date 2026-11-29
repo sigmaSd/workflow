@@ -1,7 +1,8 @@
 // Where every item stands, worked out from scratch each time (docs/design.md, "State, derived each time"):
 // the steps' `done` files say what is done — whoever did it, the window, a terminal or the evening timer —
 // and the run log says what is running, waiting or failed since. Nothing here is stored, except which items
-// were set aside (aside.ts), which the user decides.
+// were set aside (aside.ts), which the user decides. The runs going now (at most an items run and an end run,
+// runner.ts) come from the locks, with the end steps each will do (its chain) worked out from its run log.
 
 import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -10,15 +11,20 @@ import { type Aside, readAside } from "./aside.ts";
 import { eventsFile, readReported } from "./events.ts";
 import {
   ALSO_AFTER,
+  CHAIN,
   ITEM_END,
   type Lock,
   logFile,
   PLAN,
   readLock,
+  readLocks,
   readRuns,
+  readSettings,
   type Run,
   type RunEvent,
+  WAIT_END,
 } from "./runlog.ts";
+import { effective } from "./settings.ts";
 
 /** Where an item stands at one step. */
 export type StepStatus = "done" | "stale" | "running" | "waiting" | "failed" | "todo";
@@ -65,8 +71,13 @@ export type AfterState = StepState;
 /** The source's last run, and the ids it found then (minus those set aside since): "N new" on its box. */
 export type FindState = StepState & { found: string[] };
 
+/** An end step in a run's chain: still to come ("next"), running, or how it ended in this run. */
+export type ChainStep = { step: string; status: "next" | "running" | "done" | "failed" | "waiting" };
+
 export type CurrentRun = {
   runId: string;
+  /** "end": a run of the end steps alone (Run on an end box); "items": any other (runner.ts, the locks). */
+  kind: "items" | "end";
   by: string;
   started: number;
   /** Items this run will go through (known once Find is over). */
@@ -76,6 +87,19 @@ export type CurrentRun = {
   queued: Record<string, number>;
   /** End steps asked for during this run (Run) and not taken back: they run at its end, Auto or not. */
   alsoAfter: string[];
+  /**
+   * The end steps this run does or will do, in order (chainOf, with what it did already): from its
+   * "_chain" line once it reached its end steps, predicted before (from the first end step when an item may
+   * still go through the last step, else from the first one asked for), by the switches it started with.
+   */
+  chain: ChainStep[];
+  /** It reached its end steps (its chain is decided, no longer predicted). */
+  atEnd: boolean;
+  /**
+   * At its end steps and waiting for the end lock, held by that run (an end run: a Build started with Run),
+   * which is at that end step now (null: between two).
+   */
+  waitingFor: { runId: string; step: string | null } | null;
   /** What is running now, with the latest line of its output and, when that line counts ("944/1647"), how far. */
   running: {
     item: string | null;
@@ -92,7 +116,8 @@ export type State = {
   counts: Record<string, Counts>;
   after: Record<string, AfterState>;
   find: FindState;
-  run: CurrentRun | null;
+  /** The runs going now: none, one, or an items run and an end run (in that order). */
+  runs: CurrentRun[];
 };
 
 const emptyCounts = (): Counts => ({ done: 0, stale: 0, running: 0, waiting: 0, failed: 0, todo: 0 });
@@ -102,7 +127,9 @@ const SLACK_MS = 1000;
 export function computeState(config: Config): State {
   const { dir } = config;
   const runs = readRuns(dir);
-  const lock = readLock(dir);
+  const locks = readLocks(dir);
+  // the runs going now: an attempt of theirs that started and hasn't ended is running, not cut off
+  const live = new Set(locks.map((l) => l.runId));
   const last = lastAttempts(runs);
   const titles = foundTitles(runs);
   const aside = readAside(dir);
@@ -123,7 +150,7 @@ export function computeState(config: Config): State {
     for (const step of config.steps) {
       const doneAt = step.done ? mtime(join(dir, fill(step.done, id))) : null;
       const attempt = last.get(`${id}\u0000${step.id}`);
-      const st = stepState(doneAt, attempt, lock, prevDone, step.done !== null);
+      const st = stepState(doneAt, attempt, live, prevDone, step.done !== null);
       steps[step.id] = st;
       if (doneAt !== null) prevDone = doneAt;
       touched = Math.max(touched, st.at ?? 0);
@@ -152,30 +179,30 @@ export function computeState(config: Config): State {
   items.sort((a, b) => b.touched - a.touched || a.id.localeCompare(b.id));
 
   const after: State["after"] = {};
-  for (const a of config.after) after[a.id] = attemptOnly(last.get(`\u0000${a.id}`), lock);
+  for (const a of config.after) after[a.id] = attemptOnly(last.get(`\u0000${a.id}`), live);
   return {
     items,
     counts,
     after,
     find: {
-      ...attemptOnly(last.get("\u0000find"), lock),
+      ...attemptOnly(last.get("\u0000find"), live),
       found: (lastFound(runs) ?? []).filter((id) => !aside[id]),
     },
-    run: currentRun(config, new Map(items.map((i) => [i.id, i])), runs, lock),
+    runs: currentRuns(config, new Map(items.map((i) => [i.id, i])), runs, locks),
   };
 }
 
 function stepState(
   doneAt: number | null,
   attempt: Attempt | undefined,
-  lock: Lock | null,
+  live: Set<string>,
   prevDone: number | null,
   hasDoneFile: boolean,
 ): StepState {
   const base = { ms: null, error: null, runId: null, note: null, retryAfter: null };
   // a later attempt than the done file decides; otherwise the file does
   if (attempt && (doneAt === null || attempt.t > doneAt + SLACK_MS)) {
-    const st = attemptOnly(attempt, lock);
+    const st = attemptOnly(attempt, live);
     // "done" in the log counts only for a step without a done file: with one, the file is the truth (if it
     // was deleted since, the work is gone and the step is to do again)
     if (st.status === "done" && doneAt === null && !hasDoneFile) return st;
@@ -192,12 +219,12 @@ function stepState(
 
 type Attempt = RunEvent & { runId: string; runAlive: boolean };
 
-function attemptOnly(a: Attempt | undefined, lock: Lock | null): AfterState {
+function attemptOnly(a: Attempt | undefined, live: Set<string>): AfterState {
   if (!a)
     return { status: "todo", at: null, ms: null, error: null, runId: null, note: null, retryAfter: null };
   if (a.event === "start") {
     // started and not finished: running if its run still is, else it was cut off (stopped, crashed)
-    const running = a.runAlive && lock?.runId === a.runId;
+    const running = a.runAlive && live.has(a.runId);
     return {
       status: running ? "running" : "failed",
       at: a.t,
@@ -249,16 +276,37 @@ function foundTitles(runs: Run[]): Map<string, string> {
   return map;
 }
 
+/** The runs going now, from the locks (one entry per run), the items run first. */
+function currentRuns(config: Config, byId: Map<string, ItemState>, runs: Run[], locks: Lock[]): CurrentRun[] {
+  // the switches for a run from before they were recorded with it (RunInfo.after): the current ones
+  const on = effective(config, readSettings(config.dir)).after;
+  const going = locks
+    .map((l) => runs.find((r) => r.info.runId === l.runId))
+    .filter((r): r is Run => !!r)
+    .map((r) => currentRun(config, byId, r, on))
+    .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "items" ? -1 : 1));
+  // an items run waiting for the end lock: who holds it, and at which end step it is
+  const holder = readLock(config.dir, "end");
+  for (const r of going) {
+    if (!r.waitingFor) continue;
+    if (!holder || holder.runId === r.runId) {
+      r.waitingFor = null; // the lock was just freed: it has it, or will within a moment
+      continue;
+    }
+    const other = going.find((o) => o.runId === holder.runId);
+    const step = other?.running.find((x) => !x.item && x.step !== "find")?.step ?? null;
+    r.waitingFor = { runId: holder.runId, step };
+  }
+  return going;
+}
+
 function currentRun(
   config: Config,
   byId: Map<string, ItemState>,
-  runs: Run[],
-  lock: Lock | null,
-): CurrentRun | null {
+  run: Run,
+  on: Record<string, boolean>,
+): CurrentRun {
   const { dir } = config;
-  if (!lock) return null;
-  const run = runs.find((r) => r.info.runId === lock.runId);
-  if (!run) return null;
   const open = new Map<string, { item: string | null; step: string }>();
   for (const e of run.events) {
     if (e.step.startsWith("_")) continue;
@@ -276,21 +324,97 @@ function currentRun(
     const next = config.steps[nextStepIndex(byId.get(id), config)];
     if (next) queued[next.id] = (queued[next.id] ?? 0) + 1;
   }
+  const { info } = run;
+  // a run of the end steps alone: recorded as such since 30 Nov 2026; before, the only run with no items
+  const end =
+    info.afterFrom === undefined ? Array.isArray(info.items) && !info.items.length : !!info.afterFrom;
+  const waits = run.events.filter((e) => e.step === WAIT_END).at(-1);
   return {
-    runId: run.info.runId,
-    by: run.info.by,
-    started: run.info.started,
+    runId: info.runId,
+    kind: end ? "end" : "items",
+    by: info.by,
+    started: info.started,
     total: plan?.length ?? 0,
     finished: run.events.filter((e) => e.step === ITEM_END).length,
     queued,
     alsoAfter: alsoAfter(run.events),
+    chain: runChain(config, run, info.after ?? on, plan),
+    atEnd: run.events.some((e) => e.step === CHAIN),
+    // who it waits for is filled in by currentRuns, which knows the other run
+    waitingFor: waits?.event === "start" ? { runId: "", step: null } : null,
     running: [...open.values()].map((o) => {
-      const printed = outputNow(logFile(dir, run.info.runId, o.item ?? undefined, o.step));
+      const printed = outputNow(logFile(dir, info.runId, o.item ?? undefined, o.step));
       // what the command reported (exact) wins over a count guessed from its printed line
-      const told = readReported(eventsFile(dir, run.info.runId, o.item ?? undefined, o.step), dir);
+      const told = readReported(eventsFile(dir, info.runId, o.item ?? undefined, o.step), dir);
       return { ...o, ...printed, progress: told.progress ?? printed.progress, note: told.note };
     }),
   };
+}
+
+/**
+ * The end steps a chain does, starting at index `from` (runner.ts runAfter's rule, before any failure): one
+ * asked for by name (`also`) runs and starts the chain again from itself; otherwise each runs if its Auto is
+ * on and the one before it ran; the first one off cuts the chain.
+ */
+export function chainOf(
+  after: { id: string }[],
+  from: number,
+  on: Record<string, boolean>,
+  also: Set<string>,
+): string[] {
+  const chain: string[] = [];
+  let off = false;
+  for (const [i, a] of after.entries()) {
+    if (also.has(a.id)) off = false;
+    else if (i >= from && !on[a.id]) off = true;
+    if (i >= from && !off) chain.push(a.id);
+  }
+  return chain;
+}
+
+/**
+ * A run's chain of end steps (CurrentRun.chain): what it did already in this run (started, done, failed:
+ * a failure ends the chain), then what is still to come by chainOf, from where it starts.
+ */
+function runChain(
+  config: Config,
+  run: Run,
+  on: Record<string, boolean>,
+  plan: string[] | undefined,
+): ChainStep[] {
+  const { after, steps } = config;
+  const { info, events } = run;
+  const also = new Set(alsoAfter(events));
+  if (info.afterFrom) also.add(info.afterFrom);
+  const index = (id: string | null | undefined) => {
+    const i = after.findIndex((a) => a.id === id);
+    return i < 0 ? after.length : i;
+  };
+  const line = events.findLast((e) => e.step === CHAIN);
+  let from: number;
+  if (line) from = index(line.from);
+  else if (info.afterFrom) from = index(info.afterFrom);
+  else {
+    // still at its items: from the first end step if an item may yet go through the last step (the items
+    // aren't known while the source runs), else from the first one asked for
+    const through = (plan === undefined || plan.length > 0) && (!info.only || info.only === steps.at(-1)?.id);
+    const asked = after.findIndex((a) => also.has(a.id));
+    from = through ? 0 : asked >= 0 ? asked : after.length;
+  }
+  const planned = new Set(chainOf(after, from, on, also));
+  const latest = new Map<string, RunEvent>();
+  for (const e of events) if (!e.item && after.some((a) => a.id === e.step)) latest.set(e.step, e);
+  const chain: ChainStep[] = [];
+  let ended = false;
+  for (const a of after) {
+    const e = latest.get(a.id);
+    if (e && e.event !== "skipped") {
+      const status = e.event === "start" ? "running" : e.event;
+      chain.push({ step: a.id, status });
+      if (status === "failed" || status === "waiting") ended = true; // the runner goes no further
+    } else if (!e && !ended && planned.has(a.id)) chain.push({ step: a.id, status: "next" });
+  }
+  return chain;
 }
 
 /** The end steps asked for during a run and not taken back since, in the order asked ("_also" lines). */

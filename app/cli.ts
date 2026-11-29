@@ -8,6 +8,8 @@
 //   node app/cli.ts status <folder>                    where every item stands
 //
 // The terminal is the user: no trust prompt here (that protects the window from a workflow.json it never saw).
+// The same locks as the window's (src/runner.ts): a run here can go while the window builds (Run on an end
+// box); its own end steps then wait for that build to end.
 
 import { resolve } from "node:path";
 import { ConfigError, loadConfig } from "../src/config.ts";
@@ -45,7 +47,12 @@ async function main(): Promise<number> {
       console.log(
         `${i.status.padEnd(7)} ${i.id} at ${i.at}: ${(i.at && i.steps[i.at].error?.split("\n").pop()) ?? ""}`,
       );
-    if (state.run) console.log(`running: ${state.run.runId} (${state.run.finished}/${state.run.total})`);
+    for (const r of state.runs)
+      console.log(
+        r.kind === "end"
+          ? `running: ${r.runId} (end steps: ${r.chain.map((c) => c.step).join(" → ")})`
+          : `running: ${r.runId} (${r.finished}/${r.total})`,
+      );
     return 0;
   }
 
@@ -56,7 +63,9 @@ async function main(): Promise<number> {
   else items = "start"; // the workflow from the beginning, as the window's Start (--new: its old name)
   const h = startRun(config, { items, from: arg("--from"), only: arg("--only"), by: "terminal" });
   if ("busy" in h) {
-    console.error(`a run is already going in ${config.dir} (${h.busy.runId}, pid ${h.busy.pid})`);
+    console.error(
+      `a run taking items is already going in ${config.dir} (${h.busy.runId}, pid ${h.busy.pid})`,
+    );
     return 3;
   }
   for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => h.stop());

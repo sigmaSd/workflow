@@ -503,6 +503,9 @@ code {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+.connector .path {
+  stroke: var(--accent); /* on the path of a run going (drawConnectors) */
+}
 .then-label {
   position: absolute;
   transform: translate(-50%, -50%);
@@ -654,6 +657,15 @@ button.summary:hover:not(:disabled) {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+/* one part per run going: an items run, a run of the end steps alone, or both, one under the other */
+.run-part + .run-part {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
+}
+.runbar .later {
+  margin: -2px 0 8px;
 }
 
 /* the items, the whole width of the content under the diagram */
@@ -1350,4 +1362,8 @@ button.script:hover:not(:disabled) {
 .arrow.cut .arrow-glyph {
   color: var(--muted);
   opacity: 0.6;
+}
+/* the arrows a run going passes along (its chain of end steps): in the accent colour, still */
+.arrow.path .arrow-glyph {
+  color: var(--accent);
 }

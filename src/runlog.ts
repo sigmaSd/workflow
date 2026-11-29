@@ -1,7 +1,8 @@
 // What the app keeps in a project's .workflow/ folder (docs/design.md, "Files the app writes"):
 //   runs/<runId>.jsonl          one line per event; the first line describes the run
 //   logs/<runId>/<item>.<step>.log   a command's whole output ("_" for find and after steps)
-//   run.lock                    who is running now: one run at a time per project, window or terminal
+//   run.lock, end.lock          who is running now: one run taking items and one doing the end steps at a time
+//                               per project, window or terminal (takeLock)
 //   settings.json               the chosen settings, so the evening timer uses the window's choices
 // state.ts reads these; runner.ts writes them.
 
@@ -27,6 +28,13 @@ export type RunInfo = {
   only: string | null;
   /** The settings' environment variables used for this run. */
   env: Record<string, string>;
+  /** A run of the end steps alone (Run on an end box): the one it starts from. Absent before 30 Nov 2026. */
+  afterFrom?: string | null;
+  /**
+   * The end steps' Auto switches when it started: the run goes by these to the end (state.ts shows its chain
+   * from them). Absent before 30 Nov 2026: the current settings stand in.
+   */
+  after?: Record<string, boolean>;
 };
 
 export type Outcome = "done" | "waiting" | "failed" | "skipped";
@@ -52,6 +60,8 @@ export type RunEvent = {
   gone?: string;
   /** On an "_also" event: the end step asked for (or taken back). */
   after?: string;
+  /** On a "_chain" event: the end step its chain starts from (absent: it does none). */
+  from?: string;
 };
 
 /**
@@ -65,17 +75,39 @@ export const ITEM_END = "_item";
  * asked for, "skipped" when taken back (Cancel, RunHandle.cancelAlso); the latest line for a step wins.
  */
 export const ALSO_AFTER = "_also";
+/**
+ * The run has reached its end steps and knows where its chain starts ("from"; absent: it does none). Before
+ * this line, state.ts predicts it.
+ */
+export const CHAIN = "_chain";
+/**
+ * An items run at its end steps while another run holds the end lock: "start" when it begins waiting, "done"
+ * when it has the lock, "skipped" when it was stopped meanwhile.
+ */
+export const WAIT_END = "_wait";
 
 export type Run = { info: RunInfo; events: RunEvent[]; ended: number | null };
 
-export type Lock = { pid: number; runId: string; started: number };
+/**
+ * Two locks per project (docs/design.md, "Files the app writes"): "items" for a run that takes items (Start,
+ * failed, a list of ids), "end" for a run doing the end steps. A run of end steps alone takes only the end
+ * lock, so episodes can go while a build runs; an items run takes the end lock too once it reaches its end
+ * steps, waiting for it if needed: two builds never overlap.
+ */
+export type LockKind = "items" | "end";
+
+/** `kind` is absent in a run.lock written before 30 Nov 2026: one lock for the whole run (it holds both). */
+export type Lock = { pid: number; runId: string; started: number; kind?: LockKind };
 
 /** How many runs (and their logs) are kept: older ones go when a new run starts. */
 export const KEEP_RUNS = 50;
 
 export const workDir = (dir: string) => join(dir, ".workflow");
 const runsDir = (dir: string) => join(workDir(dir), "runs");
-const lockFile = (dir: string) => join(workDir(dir), "run.lock");
+// the items lock keeps the old lock's name: a Workflow from before the two locks (a window not restarted yet)
+// still sees an items run as busy, as before
+const lockFile = (dir: string, kind: LockKind) =>
+  join(workDir(dir), kind === "items" ? "run.lock" : "end.lock");
 
 export function logFile(dir: string, runId: string, item: string | undefined, step: string): string {
   return join(workDir(dir), "logs", runId, `${item ?? "_"}.${step}.log`);
@@ -162,36 +194,56 @@ const alive = (pid: number) => {
   }
 };
 
-/** The run going on now in this project, if any (a lock left by a process that died doesn't count). */
-export function readLock(dir: string): Lock | null {
+function readLockFile(dir: string, kind: LockKind): Lock | null {
   try {
-    const lock = JSON.parse(readFileSync(lockFile(dir), "utf8")) as Lock;
+    const lock = JSON.parse(readFileSync(lockFile(dir, kind), "utf8")) as Lock;
     return alive(lock.pid) ? lock : null;
   } catch {
     return null; // no lock, or a half-written one: nobody holds it
   }
 }
 
-/** Takes the project's lock, or returns the lock that is in the way. */
-export function takeLock(dir: string, runId: string): Lock | null {
+/**
+ * Who holds this lock now in this project, if anyone (a lock left by a process that died doesn't count). A
+ * run.lock from before the two locks (no `kind`) holds the end lock too: that run does its end steps itself.
+ */
+export function readLock(dir: string, kind: LockKind): Lock | null {
+  const own = readLockFile(dir, kind);
+  if (own || kind === "items") return own;
+  const old = readLockFile(dir, "items");
+  return old && !old.kind ? old : null;
+}
+
+/** Both locks' holders, one entry per run (an items run at its end steps holds both). */
+export function readLocks(dir: string): Lock[] {
+  const locks = [readLock(dir, "items"), readLock(dir, "end")].filter((l): l is Lock => l !== null);
+  return locks.filter((l, i) => locks.findIndex((o) => o.runId === l.runId) === i);
+}
+
+/** Takes one of the project's locks, or returns the lock that is in the way. */
+export function takeLock(dir: string, kind: LockKind, runId: string): Lock | null {
   mkdirSync(workDir(dir), { recursive: true });
-  const held = readLock(dir);
+  const held = readLock(dir, kind);
   if (held) return held;
-  rmSync(lockFile(dir), { force: true }); // a dead process's lock
+  rmSync(lockFile(dir, kind), { force: true }); // a dead process's lock
   try {
-    writeFileSync(lockFile(dir), JSON.stringify({ pid: process.pid, runId, started: Date.now() }), {
-      flag: "wx",
-    });
+    writeFileSync(
+      lockFile(dir, kind),
+      JSON.stringify({ pid: process.pid, runId, started: Date.now(), kind }),
+      {
+        flag: "wx",
+      },
+    );
     return null;
   } catch {
-    return readLock(dir) ?? { pid: -1, runId: "?", started: Date.now() }; // someone took it in between
+    return readLock(dir, kind) ?? { pid: -1, runId: "?", started: Date.now() }; // someone took it in between
   }
 }
 
-export function releaseLock(dir: string, runId: string): void {
+export function releaseLock(dir: string, kind: LockKind, runId: string): void {
   try {
-    const lock = JSON.parse(readFileSync(lockFile(dir), "utf8")) as Lock;
-    if (lock.runId === runId) rmSync(lockFile(dir), { force: true });
+    const lock = JSON.parse(readFileSync(lockFile(dir, kind), "utf8")) as Lock;
+    if (lock.runId === runId) rmSync(lockFile(dir, kind), { force: true });
   } catch {
     /* already gone */
   }

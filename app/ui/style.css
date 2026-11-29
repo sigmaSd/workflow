@@ -693,3 +693,63 @@ pre.error.small {
     position: static;
   }
 }
+
+/* ⓘ: a step's longer explanation, on request */
+button.about {
+  border: none;
+  background: none;
+  padding: 0 0 0 5px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1;
+  vertical-align: baseline;
+}
+button.about:hover {
+  color: var(--accent);
+  background: none;
+}
+.menu.about-pop {
+  width: 360px;
+  padding: 12px 14px;
+  user-select: text;
+  white-space: normal;
+}
+.menu.about-pop p {
+  margin: 6px 0 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* the run bar: each running step with its latest output line and, when it counts, how far */
+.now {
+  flex-direction: column;
+  align-items: stretch;
+}
+.now-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.mini .progress {
+  display: inline-block;
+  width: 120px;
+  margin: 0;
+}
+.now-row .line {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}

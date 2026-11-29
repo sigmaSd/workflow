@@ -154,7 +154,7 @@ test("run: one run at a time per project, and Stop ends a running command", asyn
   const h = startRun(config, { items: ["slow"], by: "window" });
   if ("busy" in h) throw new Error("busy");
   await new Promise((r) => setTimeout(r, 300));
-  expect(computeState(config).run?.running).toEqual([{ item: "slow", step: "b" }]);
+  expect(computeState(config).run?.running).toMatchObject([{ item: "slow", step: "b" }]);
   const second = startRun(config, { items: ["one"], by: "terminal" });
   expect("busy" in second && second.busy.runId).toBe(h.runId);
 
@@ -174,4 +174,30 @@ test("run: an earlier step alone doesn't trigger the after steps (nothing new to
   expect(existsSync(join(dir, "out/one/a.txt"))).toBe(true);
   expect(existsSync(join(dir, "built"))).toBe(false);
   expect(readRuns(dir)[0].events.find((e) => e.step === "build")?.event).toBe("skipped");
+});
+
+test("state: a running step shows its latest output line, and how far when it prints a count", async () => {
+  const dir = project({
+    name: "p",
+    items: ["out/{id}"],
+    steps: [
+      {
+        id: "count",
+        run: "mkdir -p out; printf 'starting\\n  done 3/10  done 7/10'; sleep 30; touch out/{id}",
+      },
+    ],
+  });
+  const config = loadConfig(dir);
+  const h = startRun(config, { items: ["x"], by: "window" });
+  if ("busy" in h) throw new Error("busy");
+  await new Promise((r) => setTimeout(r, 400));
+  const [now] = computeState(config).run!.running;
+  expect(now).toMatchObject({
+    item: "x",
+    step: "count",
+    line: "done 3/10  done 7/10",
+    progress: { done: 7, total: 10 },
+  });
+  h.stop();
+  await h.finished;
 });

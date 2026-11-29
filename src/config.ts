@@ -13,23 +13,41 @@ export type Step = {
   id: string;
   label: string;
   hint: string;
+  /** A longer explanation, shown on request (the ⓘ on its box): what it does, why, what can go wrong. */
+  about: string;
   run: string;
   done: string | null;
   outputs: Output[];
 };
 
 /** A command run once per run, after the items (build, publish). `optional` ones get an on/off switch. */
-export type AfterStep = { id: string; label: string; hint: string; run: string; optional: boolean };
+export type AfterStep = {
+  id: string;
+  label: string;
+  hint: string;
+  about: string;
+  run: string;
+  optional: boolean;
+};
 
 /** One choice of a "choice" setting: picking it sets these environment variables for every command. */
 export type Choice = { label: string; env: Record<string, string> };
 
 /** A setting shown on the diagram (on its step's box, or on the toolbar when it has no step). */
 export type Setting =
-  | { id: string; label: string; step: string | null; kind: "choice"; choices: Choice[]; default: string }
   | {
       id: string;
       label: string;
+      about: string;
+      step: string | null;
+      kind: "choice";
+      choices: Choice[];
+      default: string;
+    }
+  | {
+      id: string;
+      label: string;
+      about: string;
       step: string | null;
       kind: "number";
       env: string;
@@ -37,8 +55,24 @@ export type Setting =
       max: number;
       default: number;
     }
-  | { id: string; label: string; step: string | null; kind: "toggle"; env: string; default: boolean }
-  | { id: string; label: string; step: string | null; kind: "text"; env: string; default: string };
+  | {
+      id: string;
+      label: string;
+      about: string;
+      step: string | null;
+      kind: "toggle";
+      env: string;
+      default: boolean;
+    }
+  | {
+      id: string;
+      label: string;
+      about: string;
+      step: string | null;
+      kind: "text";
+      env: string;
+      default: string;
+    };
 
 export type Config = {
   /** The project folder (absolute). */
@@ -47,7 +81,7 @@ export type Config = {
   item: { noun: [string, string]; title: { file: string; field: string }[] };
   /** Path templates where existing items are found ({id} = one path segment). */
   items: string[];
-  find: { run: string } | null;
+  find: { run: string; about: string } | null;
   steps: Step[];
   after: AfterStep[];
   settings: Setting[];
@@ -156,7 +190,8 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
 
   let find: Config["find"] = null;
   if (raw.find !== undefined) {
-    if (isObj(raw.find) && str(raw.find.run)) find = { run: raw.find.run };
+    if (isObj(raw.find) && str(raw.find.run))
+      find = { run: raw.find.run, about: str(raw.find.about) ? raw.find.about : "" };
     else problems.push(`"find" needs "run"`);
   }
 
@@ -208,6 +243,7 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
         id: s.id,
         label: str(s.label) ? s.label : s.id,
         hint: str(s.hint) ? s.hint : "",
+        about: str(s.about) ? s.about : "",
         run: String(s.run ?? ""),
         done,
         outputs,
@@ -229,6 +265,7 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
         id: s.id,
         label: str(s.label) ? s.label : s.id,
         hint: str(s.hint) ? s.hint : "",
+        about: str(s.about) ? s.about : "",
         run: String(s.run ?? ""),
         optional: s.optional === true,
       });
@@ -249,7 +286,7 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
       settingIds.add(s.id);
       const step = s.step === undefined ? null : str(s.step) && stepIds.has(s.step) ? s.step : null;
       if (s.step !== undefined && step === null) problems.push(`${where}: "step" names no step`);
-      const base = { id: s.id, label: s.label, step };
+      const base = { id: s.id, label: s.label, about: str(s.about) ? s.about : "", step };
       if (Array.isArray(s.choices)) {
         const choices: Choice[] = [];
         for (const [j, c] of s.choices.entries()) {

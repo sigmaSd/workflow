@@ -47,8 +47,9 @@ type Snapshot = {
     name: string;
     noun: [string, string];
     hasFind: boolean;
-    steps: { id: string; label: string; hint: string; outputs: string[] }[];
-    after: { id: string; label: string; hint: string; optional: boolean }[];
+    findAbout: string;
+    steps: { id: string; label: string; hint: string; about: string; outputs: string[] }[];
+    after: { id: string; label: string; hint: string; about: string; optional: boolean }[];
     settings: Setting[];
     trusted: boolean;
     hash: string;
@@ -70,7 +71,12 @@ type Snapshot = {
       started: number;
       total: number;
       finished: number;
-      running: { item: string | null; step: string }[];
+      running: {
+        item: string | null;
+        step: string;
+        line: string;
+        progress: { done: number; total: number } | null;
+      }[];
     } | null;
   };
 };
@@ -364,6 +370,44 @@ function renderTrust(): void {
 
 // ---------------------------------------------------------------------------------------------- diagram
 
+/** A small ⓘ that shows a longer explanation in a popover: the boxes stay short, the details are a click away. */
+function about(text: string | undefined, title: string): HTMLElement | null {
+  if (!text) return null;
+  return h(
+    "button",
+    {
+      class: "about",
+      "data-menu": true,
+      "aria-label": `${S.aboutOf} ${title}`,
+      title: S.aboutOf + " " + title,
+      onclick: (e: Event) => {
+        e.preventDefault(); // inside a <label>: don't toggle its field
+        e.stopPropagation();
+        const anchor = e.currentTarget as HTMLElement;
+        const open = document.querySelector(".menu.about-pop");
+        closeMenus();
+        if (open?.getAttribute("data-for") === title) return; // a second click closes it
+        const r = anchor.getBoundingClientRect();
+        const left = Math.max(8, Math.min(r.left, window.innerWidth - 380));
+        document.body.append(
+          h(
+            "div",
+            {
+              class: "menu about-pop",
+              "data-for": title,
+              role: "dialog",
+              style: `top:${r.bottom + 6}px;left:${left}px`,
+            },
+            h("b", {}, title),
+            text.split(/\n{2,}/).map((para) => h("p", {}, para)),
+          ),
+        );
+      },
+    },
+    "ⓘ",
+  );
+}
+
 function settingControl(s: Setting): HTMLElement {
   const p = snap!.project;
   const value = snap!.settings.values[s.id];
@@ -395,7 +439,8 @@ function settingControl(s: Setting): HTMLElement {
       value: String(value ?? ""),
       onchange: (e: Event) => save((e.target as HTMLInputElement).value),
     });
-  return h("label", { class: "setting" }, h("span", {}, s.label), input);
+  const text = (s as Setting & { about?: string }).about;
+  return h("label", { class: "setting" }, h("span", {}, s.label, about(text, s.label)), input);
 }
 
 function chips(step: string): HTMLElement {
@@ -438,7 +483,7 @@ function renderDiagram(): void {
         h(
           "div",
           { class: "box-head" },
-          h("b", {}, S.find),
+          h("b", {}, S.find, about(p.findAbout, S.find)),
           state.find.status !== "todo" ? pill(state.find.status) : null,
         ),
         state.find.at ? h("div", { class: "hint" }, S.ago(Date.now() - state.find.at)) : null,
@@ -451,7 +496,7 @@ function renderDiagram(): void {
       h(
         "div",
         { class: "box" },
-        h("div", { class: "box-head" }, h("b", {}, s.label)),
+        h("div", { class: "box-head" }, h("b", {}, s.label, about(s.about, s.label))),
         s.hint ? h("div", { class: "hint" }, s.hint) : null,
         chips(s.id),
         p.settings.filter((x) => x.step === s.id).map(settingControl),
@@ -464,7 +509,12 @@ function renderDiagram(): void {
     return h(
       "div",
       { class: `box after ${settings.after[a.id] ? "" : "off"}` },
-      h("div", { class: "box-head" }, h("b", {}, a.label), st.status !== "todo" ? pill(st.status) : null),
+      h(
+        "div",
+        { class: "box-head" },
+        h("b", {}, a.label, about(a.about, a.label)),
+        st.status !== "todo" ? pill(st.status) : null,
+      ),
       a.hint ? h("div", { class: "hint" }, a.hint) : null,
       st.at ? h("div", { class: "hint" }, S.ago(Date.now() - st.at)) : null,
       st.status === "failed" && st.error ? h("pre", { class: "error small" }, st.error) : null,
@@ -516,7 +566,12 @@ function renderDiagram(): void {
     ),
     h("div", { class: "flow" }, boxes),
     after.length
-      ? h("div", { class: "flow then" }, h("span", { class: "then-label" }, S.thenLabel), after)
+      ? h(
+          "div",
+          { class: "flow then" },
+          h("span", { class: "then-label" }, S.thenLabel, about(S.thenAbout(noun(2)), S.thenLabel)),
+          after,
+        )
       : null,
   );
 }
@@ -551,7 +606,24 @@ function renderRunbar(): void {
       "div",
       { class: "now" },
       run.running.map((r) =>
-        h("button", { class: "chip s-running", onclick: () => r.item && select(r.item) }, label(r)),
+        h(
+          "div",
+          { class: "now-row" },
+          h("button", { class: "chip s-running", onclick: () => r.item && select(r.item) }, label(r)),
+          r.progress
+            ? h(
+                "span",
+                { class: "mini", title: `${r.progress.done} / ${r.progress.total}` },
+                h(
+                  "span",
+                  { class: "progress" },
+                  h("div", { style: `width:${Math.round((100 * r.progress.done) / r.progress.total)}%` }),
+                ),
+                ` ${r.progress.done} / ${r.progress.total}`,
+              )
+            : null,
+          h("code", { class: "line muted", dir: "auto", title: r.line }, r.line),
+        ),
       ),
     ),
   );

@@ -227,13 +227,21 @@ function snapshot(config: Config, trusted: boolean) {
       name: config.name,
       noun: config.item.noun,
       hasFind: config.find !== null,
-      steps: config.steps.map(({ id, label, hint, outputs }) => ({
+      findAbout: config.find?.about ?? "",
+      steps: config.steps.map(({ id, label, hint, about, outputs }) => ({
         id,
         label,
+        about,
         hint,
         outputs: outputs.map((o) => o.label),
       })),
-      after: config.after.map(({ id, label, hint, optional }) => ({ id, label, hint, optional })),
+      after: config.after.map(({ id, label, hint, about, optional }) => ({
+        id,
+        label,
+        hint,
+        about,
+        optional,
+      })),
       settings: config.settings,
       trusted,
       hash: config.hash,

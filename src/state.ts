@@ -2,10 +2,10 @@
 // the steps' `done` files say what is done — whoever did it, the window, a terminal or the evening timer —
 // and the run log says what is running, waiting or failed since. Nothing here is stored.
 
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type Config, fill, ID_RE, listIds } from "./config.ts";
-import { ITEM_END, type Lock, PLAN, readLock, readRuns, type Run, type RunEvent } from "./runlog.ts";
+import { ITEM_END, type Lock, logFile, PLAN, readLock, readRuns, type Run, type RunEvent } from "./runlog.ts";
 
 export type Status = "done" | "stale" | "running" | "waiting" | "failed" | "todo";
 
@@ -48,7 +48,13 @@ export type CurrentRun = {
   /** Items this run will go through (known once Find is over). */
   total: number;
   finished: number;
-  running: { item: string | null; step: string }[];
+  /** What is running now, with the latest line of its output and, when that line counts ("944/1647"), how far. */
+  running: {
+    item: string | null;
+    step: string;
+    line: string;
+    progress: { done: number; total: number } | null;
+  }[];
 };
 
 export type State = {
@@ -113,7 +119,7 @@ export function computeState(config: Config): State {
     counts,
     after,
     find: attemptOnly(last.get("\u0000find"), lock),
-    run: currentRun(runs, lock),
+    run: currentRun(dir, runs, lock),
   };
 }
 
@@ -177,7 +183,7 @@ function foundTitles(runs: Run[]): Map<string, string> {
   return map;
 }
 
-function currentRun(runs: Run[], lock: Lock | null): CurrentRun | null {
+function currentRun(dir: string, runs: Run[], lock: Lock | null): CurrentRun | null {
   if (!lock) return null;
   const run = runs.find((r) => r.info.runId === lock.runId);
   if (!run) return null;
@@ -195,8 +201,48 @@ function currentRun(runs: Run[], lock: Lock | null): CurrentRun | null {
     started: run.info.started,
     total: plan?.length ?? 0,
     finished: run.events.filter((e) => e.step === ITEM_END).length,
-    running: [...open.values()],
+    running: [...open.values()].map((o) => ({
+      ...o,
+      ...outputNow(logFile(dir, run.info.runId, o.item ?? undefined, o.step)),
+    })),
   };
+}
+
+/** How much of a log's end is read for its latest line: enough, without reading a big log each second. */
+const TAIL_BYTES = 4096;
+
+/** The latest line a running command printed, and the last "done/total" count in it. */
+export function outputNow(file: string): { line: string; progress: { done: number; total: number } | null } {
+  let text = "";
+  try {
+    const fd = openSync(file, "r");
+    try {
+      const size = fstatSync(fd).size;
+      const buf = Buffer.alloc(Math.min(TAIL_BYTES, size));
+      readSync(fd, buf, 0, buf.length, size - buf.length);
+      text = buf.toString("utf8");
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return { line: "", progress: null }; // no output yet
+  }
+  // eslint-disable-next-line no-control-regex -- colour codes some tools print
+  text = text.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "");
+  const lines = text
+    .split(/[\r\n]+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  let line = lines.at(-1) ?? "";
+  let progress: { done: number; total: number } | null = null;
+  for (const m of line.matchAll(/(\d+)\s*\/\s*(\d+)/g)) {
+    const done = Number(m[1]);
+    const total = Number(m[2]);
+    if (total > 0 && done <= total) progress = { done, total };
+  }
+  // a tool that rewrites one line without breaks (progress counters) leaves a long line: keep its end
+  if (line.length > 160) line = `…${line.slice(-160).trimStart()}`;
+  return { line, progress };
 }
 
 const titleCache = new Map<string, { m: number; title: string | null }>();

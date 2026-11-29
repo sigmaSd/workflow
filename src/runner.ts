@@ -136,7 +136,8 @@ async function go(
 
   const fromIndex = req.from ? steps.findIndex((s) => s.id === req.from) : -1;
   const onlyIndex = req.only ? steps.findIndex((s) => s.id === req.only) : -1;
-  let anyDone = false;
+  // the after steps (commit, build, publish) are for finished items: only when one went through the last step
+  let anyFinished = false;
 
   const runItem = async (id: string) => {
     const end = (event: Outcome) =>
@@ -150,8 +151,8 @@ async function go(
     for (const step of todo) {
       if (ctx.stopped()) return end("skipped");
       const outcome = await exec(ctx, fill(step.run, id), id, step.id);
-      if (outcome === "done") anyDone = true;
-      else return end(outcome);
+      if (outcome !== "done") return end(outcome);
+      if (step === steps[steps.length - 1]) anyFinished = true;
     }
     end("done");
   };
@@ -164,7 +165,7 @@ async function go(
     }),
   );
 
-  if (!anyDone || ctx.stopped()) {
+  if (!anyFinished || ctx.stopped()) {
     for (const a of config.after) appendEvent(dir, runId, { t: Date.now(), step: a.id, event: "skipped" });
     return;
   }

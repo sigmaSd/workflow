@@ -166,3 +166,12 @@ test("run: one run at a time per project, and Stop ends a running command", asyn
   expect(slow.steps.b).toMatchObject({ status: "failed", error: "stopped" });
   expect(existsSync(join(dir, "built"))).toBe(false); // nothing new done: no after steps
 });
+
+test("run: an earlier step alone doesn't trigger the after steps (nothing new to build or publish)", async () => {
+  const dir = project();
+  const config = loadConfig(dir);
+  await finish(startRun(config, { items: ["one"], only: "a", by: "window" }));
+  expect(existsSync(join(dir, "out/one/a.txt"))).toBe(true);
+  expect(existsSync(join(dir, "built"))).toBe(false);
+  expect(readRuns(dir)[0].events.find((e) => e.step === "build")?.event).toBe("skipped");
+});

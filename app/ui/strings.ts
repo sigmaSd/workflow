@@ -21,6 +21,8 @@ export const S = {
   trust: "Trust and continue",
 
   start: "▶ Start",
+  starting: "Starting…",
+  stopping: "Stopping…",
   startHelp:
     "Runs the workflow from the beginning: its first box looks for new items (when it has one), then the new ones and every unfinished one go through the steps, and the steps at the end follow. The same as the evening timer.",
   runSelected: (n: number, noun: string) => `Run the ${n} selected ${noun}`,

@@ -266,6 +266,7 @@ async function open(dir: string): Promise<void> {
     if ("error" in next) return renderEmpty(new Error(next.error));
     const prev = snap;
     snap = next;
+    settlePending(next);
     render();
     animateChanges(prev, next); // the boxes are drawn: now what moved between them can travel
   });
@@ -389,8 +390,13 @@ function projectHead(): HTMLElement {
     p
       ? h(
           "button",
-          { class: "primary", disabled: !canRun, title: S.startHelp, onclick: () => void runItems("start") },
-          S.start,
+          {
+            class: "primary",
+            disabled: !canRun || pending !== null,
+            title: S.startHelp,
+            onclick: () => void runItems("start"),
+          },
+          pending?.kind === "start" ? S.starting : S.start,
         )
       : null,
   );
@@ -413,6 +419,10 @@ async function runItems(
   only?: string,
 ): Promise<void> {
   if (!snap) return;
+  if (items === "start") {
+    pending = { kind: "start", since: Date.now() };
+    render(); // "Starting…" now, not when the run's first snapshot arrives
+  }
   try {
     const r = await api<{ runId?: string; busy?: unknown }>("/api/run", {
       dir: snap.project.dir,
@@ -420,14 +430,27 @@ async function runItems(
       from,
       only,
     });
-    if (r.busy) toast(S.busy);
+    if (r.busy) {
+      pending = null;
+      toast(S.busy);
+      render();
+    }
   } catch (err) {
+    pending = null;
+    render();
     fail(err);
   }
 }
 
 async function stop(): Promise<void> {
-  if (snap) await api("/api/stop", { dir: snap.project.dir }).catch(fail);
+  if (!snap) return;
+  pending = { kind: "stop", since: Date.now() };
+  render(); // "Stopping…" now: the commands take a moment to end
+  await api("/api/stop", { dir: snap.project.dir }).catch((err) => {
+    pending = null;
+    render();
+    fail(err);
+  });
 }
 
 // ---------------------------------------------------------------------------------------------- set aside
@@ -777,6 +800,20 @@ let drawn = "";
  * snapshots come every second (each new output line), and a box drawn again under the pointer can swallow a
  * click (the button pressed is not the one released).
  */
+/**
+ * A click on Start or Stop shows at once ("Starting…", "Stopping…", the button disabled), without waiting for
+ * the next snapshot to bring the run's new state; cleared when it does, or after a few seconds anyway.
+ */
+let pending: { kind: "start" | "stop"; since: number } | null = null;
+const PENDING_MS = 10_000;
+
+function settlePending(next: Snapshot): void {
+  if (!pending) return;
+  const started = pending.kind === "start" && next.state.run;
+  const stopped = pending.kind === "stop" && !next.state.run;
+  if (started || stopped || Date.now() - pending.since > PENDING_MS) pending = null;
+}
+
 function renderDiagram(force = true): void {
   const { project: p, state, settings } = snap!;
   const run = state.run;
@@ -789,6 +826,7 @@ function renderDiagram(force = true): void {
     run && [snap!.runHere, run.queued, run.alsoAfter, run.running.map((r) => [r.item, r.step, r.progress])],
     filter,
     live && [live.runId, live.item, live.step],
+    pending?.kind,
     Math.floor(Date.now() / 30_000), // "2 min ago"
   ]);
   if (!force && key === drawn) return;
@@ -1020,7 +1058,11 @@ function renderRunbar(): void {
         ? h("span", {}, S.progress(run.finished, run.total, noun(run.total)))
         : h("span", {}, S.findingItems),
       // here rather than in the top bar (the window's title bar): Stop shows only while there is a run
-      h("button", { class: "danger small stop", title: S.stopHelp, onclick: stop }, S.stop),
+      h(
+        "button",
+        { class: "danger small stop", title: S.stopHelp, disabled: pending?.kind === "stop", onclick: stop },
+        pending?.kind === "stop" ? S.stopping : S.stop,
+      ),
     ),
     h("div", { class: "progress" }, h("div", { style: `width:${pct}%` })),
     h(

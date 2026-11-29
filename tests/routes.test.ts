@@ -42,6 +42,7 @@ function setup() {
     version: "9.9.9",
     pickFolder: async () => picked,
     openPath: async (file) => (opened.push(file), true),
+    pollMs: 5000, // slow on purpose: a window must not need the poll to see its own actions
   });
   const call = async (method: string, path: string, body?: unknown) => {
     const res = await routes(
@@ -52,7 +53,13 @@ function setup() {
     );
     return res ? { status: res.status, data: (await res.json()) as Record<string, any> } : null;
   };
-  return { dir, call, opened, pick: (d: string | null) => (picked = d) };
+  return {
+    routes,
+    dir,
+    call,
+    opened,
+    pick: (d: string | null) => (picked = d),
+  };
 }
 
 const qs = (dir: string) => `project=${encodeURIComponent(dir)}`;
@@ -214,4 +221,21 @@ test("api: items are set aside with a reason and brought back", async () => {
   expect((await call("GET", `/api/item?${qs(dir)}&id=b`))?.data.aside).toMatchObject({
     reason: "duplicates",
   });
+});
+
+test("api: an action reaches the open windows at once, not at the next poll", async () => {
+  const { dir, call, routes } = setup();
+  const { data } = (await call("POST", "/api/projects/open", { dir }))!;
+  await call("POST", "/api/projects/trust", { dir, hash: data.hash });
+  const ctl = new AbortController();
+  const res = (await routes(new Request(`http://127.0.0.1/api/events?${qs(dir)}`, { signal: ctl.signal })))!;
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  await reader.read(); // the first snapshot, sent on connecting
+  const t0 = Date.now();
+  await call("POST", "/api/settings", { dir, key: "level", value: 2 });
+  const { value } = await reader.read(); // pollMs is 5 s: only the nudge can bring this now
+  expect(Date.now() - t0).toBeLessThan(1000);
+  expect(decoder.decode(value)).toContain('"level":2');
+  ctl.abort();
 });

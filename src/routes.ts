@@ -110,10 +110,9 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
     });
   };
 
-  return async (req) => {
+  const handleRoute = async (req: Request, body: Record<string, unknown>): Promise<Response | undefined> => {
     const url = new URL(req.url);
     const q = (k: string) => url.searchParams.get(k);
-    const body = req.method === "POST" ? await readBody(req) : {};
     const route = `${req.method} ${url.pathname}`;
 
     switch (route) {
@@ -171,7 +170,7 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         const p = project(q("project"));
         return p instanceof Response
           ? p
-          : events(() => project(p.config.dir), req.signal, opts.pollMs ?? 1000);
+          : events(p.config.dir, () => project(p.config.dir), req.signal, opts.pollMs ?? 1000);
       }
       case "GET /api/item": {
         const p = project(q("project"));
@@ -298,6 +297,15 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
       }
     }
     return undefined;
+  };
+
+  return async (req) => {
+    const body = req.method === "POST" ? await readBody(req) : {};
+    const res = await handleRoute(req, body);
+    // an action on a project: its windows see the result now, not at the next second's check
+    const dir = req.method === "POST" && typeof body.dir === "string" ? resolve(body.dir) : null;
+    if (dir && res && res.status < 400) nudge(dir);
+    return res;
   };
 }
 
@@ -441,7 +449,23 @@ function trail(config: Config, id: string) {
 /** Server-Sent Events: the whole snapshot whenever it changed, checked every pollMs while the window listens. */
 type Loaded = { config: Config; trusted: boolean; previous: Command[] | null } | Response;
 
-function events(reload: () => Loaded, signal: AbortSignal, pollMs: number): Response {
+/** The live views open per project folder, each a function sending a fresh snapshot (if it changed). */
+const watchers = new Map<string, Set<() => void>>();
+
+/**
+ * After an action (start, stop, a setting…), the windows see its effect at once instead of at the next
+ * second's check; and again shortly after, for what takes a moment to settle (a stopped command ending).
+ */
+function nudge(dir: string): void {
+  const send = () => {
+    for (const tick of watchers.get(dir) ?? []) tick();
+  };
+  send();
+  setTimeout(send, 250).unref?.();
+  setTimeout(send, 900).unref?.();
+}
+
+function events(dir: string, reload: () => Loaded, signal: AbortSignal, pollMs: number): Response {
   const encoder = new TextEncoder();
   let timer: ReturnType<typeof setInterval> | undefined;
   const stream = new ReadableStream<Uint8Array>({
@@ -463,8 +487,12 @@ function events(reload: () => Loaded, signal: AbortSignal, pollMs: number): Resp
       };
       tick();
       timer = setInterval(tick, pollMs);
+      const mine = watchers.get(dir) ?? new Set<() => void>();
+      mine.add(tick);
+      watchers.set(dir, mine);
       signal.addEventListener("abort", () => {
         clearInterval(timer);
+        mine.delete(tick);
         try {
           controller.close();
         } catch {

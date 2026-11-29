@@ -44,7 +44,9 @@ Decided with the user (29 Nov 2026):
       "id": "fetch", "label": "Fetch", "hint": "Arabic subtitles",
       "run": "node pipeline/fetch.ts {id}",
       "done": "work/{id}/meta.json",             // exists = this step is done for the item
-      "outputs": [{ "label": "Details", "file": "work/{id}/meta.json" }]
+      "outputs": [{ "label": "Details", "file": "work/{id}/meta.json" }],
+      // optional: the file "Script" on its box opens; without it, found in "run" (below)
+      "script": "pipeline/fetch.ts"
     }
     // …
   ],
@@ -81,6 +83,12 @@ Decided with the user (29 Nov 2026):
   and the ticked ones after it), e.g. build and publish once, after a long batch.
 - A step may say `"retryFrom": "<earlier step>"`: when it failed, a retry starts there (a check of a model's
   reply fails the same way until the reply is made again).
+- A step's **script** (the find step's and end steps' too) is what "Script" on its box opens, in the user's
+  default app for that file: `"script"` when workflow.json gives one, otherwise the file its command runs, if
+  it names one in the project: in each part of the command (split at `;`, `&&`, `||`, `|`), the command itself
+  when it is a file (`scripts/extract.sh {id}`), or the first file given to a program that runs files (`node
+  pipeline/fetch.ts {id}`, `uv run x.py`). Any other program ends the search: `touch built` or `git add data`
+  name files that aren't scripts, `pnpm -s build` names none. Only regular files inside the project.
 - Setting kinds: `choices` (each sets env vars), `number` (`{ "env": "X", "min", "max" }`), `toggle`,
   `text`. How many items at once is set per step (`atATime`, below).
 
@@ -101,13 +109,21 @@ An item is done when every step is done; otherwise its status is that of its fir
 item imported with only its last file, like islamqa's old episodes, is still to do). Counts per step feed
 the diagram.
 
+An item can also be **set aside** (status `aside`): one not worth pursuing (a live that was deleted, a rerun
+that isn't a new episode), by the user ("Set aside" in the window) or by its script (`gone()`,
+docs/protocol.md). It stays in the list (filter "Set aside") with its reason, but leaves the counts (its red
+leaves the boxes), the source's "N new", and every run that doesn't name it: Start, "failed", "unfinished".
+A list of ids still runs it (it then shows as running, and set aside again after); "Bring back" ends it.
+
 ## Files the app writes in the project
 
 All under `<project>/.workflow/` (the project's `.gitignore` gets a line):
 
 - `settings.json`: the chosen settings. In the project, so a run from the timer or a terminal uses the same
   model as the window.
-- `runs/<runId>.jsonl`: one line per event `{ t, item?, step, event: "start"|"done"|"waiting"|"failed"|"skipped", code?, ms?, error? }`, plus a first line describing the run (who started it, items, from-step, settings).
+- `aside.json`: the items set aside, `{ "<id>": { "reason", "t", "by": "you" | "<step id>" } }`. In the
+  project for the same reason: the evening timer leaves them alone too.
+- `runs/<runId>.jsonl`: one line per event `{ t, item?, step, event: "start"|"done"|"waiting"|"failed"|"skipped", code?, ms?, error?, note?, outputs?, gone? }`, plus a first line describing the run (who started it, items, from-step, settings). The source's "done" event carries the ids it `found` (and its note); bookkeeping lines (`_plan`, `_item`, `_also`) feed the run bar and the boxes.
 - `logs/<runId>/<item>.<step>.log` (after steps: `_.<step>.log`): the command's whole output.
 - `run.lock`: `{ pid, runId, started }` while a run is going: one run at a time per project, whoever
   started it; a lock whose pid is gone is stale and removed.
@@ -119,12 +135,18 @@ Kept: the last 50 runs and their logs (older ones deleted when a run starts).
 - `run({ items: ids | "start" | "failed" | "unfinished", from?, only? })`, with the per-step limits and the
   after steps' switches from the settings.
   - `"start"` (the window's Start, the timer): run the source first, then its new items and every
-    unfinished one, except those waiting with a retry time still ahead.
+    unfinished one, except those waiting with a retry time still ahead. Neither Start nor "failed" and
+    "unfinished" take items set aside; a step that reported its item `gone` sets it aside once it ends
+    (whatever its exit code), and the item goes no further.
   - Each item goes through the steps in order from `from` (default: its first step not `done`); `only`
     runs one step. An item stops at its first `waiting` or `failed`.
   - Every item sets off at once; each step's gate lets `atATime` through at a time, `pauseBetween` apart.
   - Then the after steps that are switched on, in order, if at least one item went through the last step;
     a failed one skips the rest. "Run now" on an end box runs only the after steps, from that one.
+  - "Run now" while this app's own run goes (one run per project) joins it instead: `RunHandle.alsoAfter`
+    has that run also do the end step, and the ticked ones after it, once its items are through, even
+    switched off and even if no item finished (recorded as an `_also` line; the box says "Queued for the end
+    of this run"). Too late (the run is at that step or past it), or a run from a terminal: busy.
 - Each command in its own process group (`detached`), so Stop kills it and whatever it started (codex,
   claude, yt-dlp).
 - Used by the window (through the server) and by the command line (`workflow run <folder>`: Start), which
@@ -146,8 +168,13 @@ API (all JSON, project = its folder path):
   size, time).
 - `GET /api/file?project=&id=&step=&output=`: an output's content (text, capped at 512 KB; JSON
   pretty-printed by the page). Only paths declared in `workflow.json`.
-- `GET /api/log?project=&run=&id=&step=`: a step's log.
-- `POST /api/run {project, items, from?, only?}` and `POST /api/stop {project}`.
+- `GET /api/log?project=&run=&id=&step=`: a step's log (`&from=<byte>`: only what came since).
+- `POST /api/run {project, items, from?, only?}` (or `{afterFrom}`: the end steps from that one; during
+  this app's run it joins that run: `{added: true}`), and `POST /api/stop {project}`.
+- `POST /api/open {dir, step?}`: opens workflow.json (no step) or a step's script in the user's default app
+  (src/shell.ts `openPath`, Electron's `shell.openPath`; outside Electron it answers `opened: false` and the
+  window says so). Nothing else: an unknown step or one without a script is refused.
+- `POST /api/aside {dir, ids, reason?}` and `POST /api/aside/undo {dir, ids}`: set aside, bring back.
 - `GET/POST /api/settings?project=`.
 
 **Trust**: `workflow.json` runs commands as the user, like an npm script. The first time a project is opened
@@ -156,16 +183,45 @@ hash of the trusted file is kept in the app's settings.
 
 ## The window
 
-- Top bar (our own title bar): "Workflow" + version, the project (menu: recent, Open folder…), ▶ Start (the same for every workflow),
-  Stop. Running a subset is in the items list: "Run these N" for a filter, "Run the N selected" for ticked ones.
-- **The diagram**: one box per step with its counts (done, running, waiting, failed, to do), arrows between;
-  the after steps past a divider, Publish with its switch. Clicking a count filters the list; a box's gear
-  opens the settings for that step.
-- **Items** list: id, title, a dot per step, the last error; filter (all, failed, waiting, running,
-  unfinished), multi-select for Run selected / Redo from step….
-- **Item panel**: the trail, step by step: status, when, how long, the command's log, its outputs shown
-  inline (JSON pretty-printed, text as is), buttons Run from here / Run only this.
-- While a run goes: a bar with progress (items done / total), what is running now, Stop.
+- Top bar: the window's own title bar (electron-app-stack), with only "Workflow" and the version. Nothing
+  else of ours there (the user, 29 Nov 2026): it is for dragging the window and its buttons.
+- **The diagram's heading**: the project's name, which opens the project menu (recent projects, Open
+  folder…, Open workflow.json), and ▶ Start beside it (the same for every workflow). Running a subset is in
+  the items list: "Run these N" for a filter, "Run the N selected" for ticked ones.
+- **The diagram**: one box per step with its counts (done, running, waiting, failed, to do), arrows
+  between. Clicking a count filters the list; a box's ⓘ explains the step, its "Script" (when the step runs a
+  file of the project) opens that file in the user's editor.
+- **Boxes show how they stand as colour**, not only a pill (CSS variables and color-mix, light and dark):
+  - a step's box has a thin bar across its top, split in proportion by its counts (done green, out of date
+    purple, running teal, waiting amber, failed red, to do grey); when every item is done there, the whole
+    box is tinted green;
+  - a box that runs once (the source, an end step) is tinted in the colour of its last result (done green,
+    failed red, waiting amber); running keeps the teal glow; never run, or an end step switched off: plain.
+    Its last error shows on one line ("failed: stopped", the whole text as a tooltip and in its log view).
+- **The source's box** shows its last result: its note (when its command reported one) and "N new", the
+  ids it found then (minus those set aside), a link that filters the list to them (removable like the
+  others).
+- **The end steps** (commit, build, publish) are boxes like the steps, in a second row: arrows between them,
+  joined to the last step by a line labelled "once at the end" (its ⓘ says why). The only differences: each
+  has its switch ("after runs" / "only when asked") and Run now, which during this app's run reads "At the
+  end of this run" (above).
+- **Items** list: id, title, a dot per step, the last error or note; filters (all, unfinished, failed,
+  waiting, running, out of date, set aside with its count, and a box's count or the source's "new"),
+  multi-select for "Run the N selected" and "Set aside".
+- **Item panel** (right of the list): the trail, step by step: status, when, how long, its outputs shown
+  inline (JSON pretty-printed, text as is), buttons Run from here / Only this step. Where the item stopped
+  (failed or waiting), a "What now?" row: Run from here (or "Run again from <step>" when the step says
+  `retryFrom`), Set aside (an optional reason, asked inline), and its log. A set-aside item shows its reason,
+  who set it aside and when, and Bring back.
+- **Logs open inline**, under their step in the item panel (no drawer over the window, the user's choice): a
+  scrollable block like a terminal (a carriage return rewrites the line, colour codes dropped, it stays at
+  the bottom unless scrolled up), following a running step every 0.7 s and stopping when it ends, or the
+  whole log of a finished attempt. A step without items (the source, an end step) shows its log as the
+  panel's own view ("Build log", with its whole error and Close). Every "Log" link opens there.
+- While a run goes: a bar with progress (items done / total), what is running now (Live opens that item and
+  its running step's log in the panel), and Stop.
+- The diagram is drawn again only when something it shows changed: during a run the snapshot changes every
+  second (each new output line), and a box redrawn under the pointer swallowed clicks.
 
 English strings, kept as keyed objects in one place (`app/ui/strings.ts`), ready for .po translations later
 (node-ts-stack translations) if the app gets other users.

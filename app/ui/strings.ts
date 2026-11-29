@@ -3,6 +3,8 @@
 
 export const S = {
   openProject: "Open folder…",
+  openConfig: "Open workflow.json",
+  switchProject: "Recent projects, open another",
   recent: "Recent",
   forget: "Forget",
   noProject: "Open a project folder that has a workflow.json to see its pipeline.",
@@ -22,6 +24,7 @@ export const S = {
   startHelp:
     "Runs the workflow from the beginning: its first box looks for new items (when it has one), then the new ones and every unfinished one go through the steps, and the steps at the end follow. The same as the evening timer.",
   runSelected: (n: number, noun: string) => `Run the ${n} selected ${noun}`,
+  stopHelp: "Stops the commands running now. Start picks up where it stopped.",
   clearSelection: "Clear",
   stop: "Stop",
   busy: "A run is already going in this project.",
@@ -30,7 +33,7 @@ export const S = {
   waitingTurn: (n: number, noun: string) => `${n} ${noun} of this run waiting their turn`,
   atATimeHelp: "How many may be at this step at once. Empty: no limit. The others wait their turn.",
   find: "Find",
-  thenLabel: "Once at the end",
+  thenLabel: "once at the end",
   thenAbout: (items: string) =>
     `These run once per run, after the ${items}, not once for each: they act on all of them together (saving, building, publishing).\n\nThey run only when at least one of the ${items} went through the last step in that run, so redoing an earlier step alone doesn't rebuild or publish anything. If one fails, the ones after it are skipped.`,
   aboutOf: "About",
@@ -40,7 +43,19 @@ export const S = {
     "Ticked: this runs at the end of a run in which items went through the last step. Not ticked: only when you press Run now (say, once a long batch is over).",
   runNow: "Run now",
   runNowHelp: "Runs this step now, and the ones after it that are ticked.",
+  atEndOfRun: "At the end of this run",
+  atEndOfRunHelp:
+    "The run going now does this step, and the ticked ones after it, once its items are through: even if it isn't ticked, and even if no item finished.",
+  queuedForEnd: "Queued for the end of this run",
+  tooLate: "Too late for this run: it is at this step or past it. Run it once the run is over.",
   settings: "Settings",
+  script: "Script",
+  scriptHelp: "Opens the script this step runs, in your usual app for it",
+  cantOpen: (file: string) => `${file} can't be opened from here: only the Workflow app opens files.`,
+  found: (n: number) => (n ? `${n} new` : "nothing new"),
+  foundHelp: "What it found the last time it ran: show these in the list",
+  foundFilter: (label: string, n: number) => `${label}: ${n} new`,
+  stepLog: (label: string) => `${label} log`,
 
   status: {
     done: "done",
@@ -49,6 +64,7 @@ export const S = {
     waiting: "waiting",
     failed: "failed",
     todo: "to do",
+    aside: "set aside",
   } as Record<string, string>,
   statusHelp: {
     done: "Its file is there.",
@@ -57,6 +73,7 @@ export const S = {
     waiting: "Not ready yet (the command said: try later).",
     failed: "The last attempt failed.",
     todo: "Not done yet.",
+    aside: "Set aside: not counted on the boxes, and Start leaves it alone.",
   } as Record<string, string>,
 
   filters: {
@@ -66,6 +83,7 @@ export const S = {
     waiting: "Waiting",
     running: "Running",
     stale: "Out of date",
+    aside: "Set aside",
   } as Record<string, string>,
   search: "Search",
   none: "Nothing here.",
@@ -83,6 +101,20 @@ export const S = {
   findingItems: "Finding new items…",
 
   runFromHere: "Run from here",
+  whatNow: "What now?",
+  runAgainFrom: (step: string) => `Run again from ${step}`,
+  runAgainFromHelp: (step: string, from: string) =>
+    `${step} checks what ${from} made: a retry makes it again, from ${from}.`,
+  setAside: "Set aside",
+  setAsideHelp:
+    "You won't pursue it: it stops counting on the boxes, and Start, Failed and Unfinished runs leave it alone. You can bring it back.",
+  setAsideN: (n: number, noun: string) => `Set aside ${n} ${noun}`,
+  reason: "Why? (optional)",
+  cancel: "Cancel",
+  bringBack: "Bring back",
+  asideBy: (by: string, when: string) =>
+    `Set aside ${by === "you" ? "by you" : `by its ${by} step`}, ${when}`,
+  noReason: "No reason given.",
   runOnly: "Only this step",
   attempts: "Attempts",
   log: "Log",
@@ -91,6 +123,7 @@ export const S = {
   live: "Live",
   following: "following live",
   wholeLog: "the whole log",
+  logOf: (t: number) => `Log of ${new Date(t).toLocaleString()}`,
   noOutput: "(nothing printed yet)",
   outputs: "Output",
   notWritten: "not written yet",

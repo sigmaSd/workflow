@@ -1,5 +1,5 @@
-// The window's page: the version in the top bar, then the pipeline view (workflow.ts) fills the top bar's
-// actions and the main area.
+// The window's page: the version in the top bar (the window's title bar: only the app's name and version),
+// then the pipeline view (workflow.ts) fills the main area.
 
 import "./desktop.ts";
 import { startWorkflow } from "./workflow.ts";

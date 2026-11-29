@@ -145,14 +145,6 @@ body {
   color: var(--muted);
   font-size: 12px;
 }
-.spacer {
-  flex: 1;
-}
-.bar-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
 
 /* The content: the only thing that scrolls, below the bar */
 main {
@@ -236,19 +228,6 @@ select {
 code {
   font-family: ui-monospace, "Cascadia Code", "DejaVu Sans Mono", monospace;
   font-size: 12.5px;
-}
-
-/* top bar actions */
-#bar-actions {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-}
-#bar-actions button {
-  padding: 3px 10px;
-}
-#bar-actions .project {
-  font-weight: 600;
 }
 
 /* menus and toasts */
@@ -385,13 +364,30 @@ code {
 /* the diagram */
 .diagram-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 16px;
   margin-bottom: 10px;
 }
 .diagram-head h1 {
   margin: 0;
   font-size: 20px;
+}
+/* the project's name opens the project menu: a heading that is a button, not a button that looks like one */
+.diagram-head .project {
+  font: inherit;
+  font-weight: 600;
+  border: 1px solid transparent;
+  background: none;
+  padding: 2px 8px;
+  margin-inline-start: -8px;
+}
+.diagram-head .project:hover {
+  border-color: var(--line);
+  background: var(--panel);
+}
+.diagram-head .caret {
+  color: var(--muted);
+  font-size: 14px;
 }
 .setting {
   display: flex;
@@ -417,15 +413,6 @@ code {
   scrollbar-width: none;
   padding-bottom: 4px;
 }
-.flow.then {
-  margin-top: 10px;
-  align-items: center;
-}
-.then-label {
-  color: var(--muted);
-  font-size: 12.5px;
-  padding-inline-end: 4px;
-}
 .box {
   flex: 1 1 0;
   min-width: 170px;
@@ -434,13 +421,56 @@ code {
   border-radius: 12px;
   padding: 10px 12px;
 }
-.box.find,
-.box.after {
+.box.find {
   flex: 0 1 auto;
   min-width: 150px;
 }
-.box.after.off {
-  opacity: 0.55;
+/* the end steps: boxes like the step boxes (the step boxes' width, measured by drawConnector), one height
+   along their row, their switch and Run now at the bottom. They only differ in running once, at the end */
+.flows {
+  position: relative;
+}
+.flow.then {
+  margin-top: 44px; /* room for the line from the last step, and its label */
+}
+.flow.then .box {
+  flex: 0 1 var(--step-w, 220px);
+}
+.box.find,
+.box.after {
+  display: flex;
+  flex-direction: column;
+}
+.box.after .after-controls {
+  margin-top: auto;
+  padding-top: 8px;
+}
+.queued {
+  color: var(--accent);
+}
+/* the line from the bottom of the last step, back along the gap, down into the first end box (an SVG over
+   the diagram, drawn by drawConnector) */
+.connector {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.then-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 0 8px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: nowrap;
 }
 .box-head {
   display: flex;
@@ -647,19 +677,6 @@ pre.error.small {
 .attempt {
   margin: 4px 0;
 }
-.log-dialog {
-  width: min(1000px, 90vw);
-  max-height: 85vh;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--panel);
-  color: var(--text);
-}
-.log-dialog pre {
-  max-height: 70vh;
-  overflow: auto;
-}
-
 /* chrome is not text (electron-app-stack): buttons, chips and the diagram don't get selected by a drag */
 .diagram,
 .runbar,
@@ -758,42 +775,11 @@ button.about:hover {
 }
 .run-shown {
   margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
-/* the live view: a step's output in a drawer at the bottom of the window */
-.live {
-  position: fixed;
-  inset-inline: 0;
-  bottom: 0;
-  height: 42%;
-  z-index: 40;
-  display: flex;
-  flex-direction: column;
-  background: var(--panel);
-  border-top: 1px solid var(--line-strong, var(--line));
-  box-shadow: 0 -8px 24px rgb(0 0 0 / 0.15);
-}
-.live-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px max(20px, calc((100% - 1400px) / 2));
-  border-bottom: 1px solid var(--line);
-  user-select: none;
-}
-.live pre {
-  flex: 1;
-  margin: 0;
-  overflow: auto;
-  padding: 10px max(20px, calc((100% - 1400px) / 2));
-  font-size: 12px;
-  line-height: 1.45;
-  user-select: text;
-}
-/* the content stays reachable above the drawer */
-body.live-open #app {
-  padding-bottom: calc(42vh + 24px);
-}
 .commands .was code {
   text-decoration: line-through;
   color: var(--muted);
@@ -943,4 +929,159 @@ button.primary:disabled {
     transform: scale(1.18);
     background: color-mix(in srgb, var(--c) 45%, transparent);
   }
+}
+
+/* ---------------------------------------------------------------- how each box stands, as colour */
+
+/* a box that runs once (the source, an end step) in the colour of its last result; a step's box once every
+   item is done there. --c comes from the .s-<status> classes above; running keeps the glow instead */
+.box.tint {
+  background: color-mix(in srgb, var(--c) 7%, var(--panel));
+  border-color: color-mix(in srgb, var(--c) 45%, var(--line));
+}
+/* across the top of a step's box: where its items stand, in proportion */
+.mix {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  height: 4px;
+  display: flex;
+}
+.mix i {
+  display: block;
+  min-width: 3px;
+  background: var(--c);
+}
+.mix i.s-todo {
+  background: color-mix(in srgb, var(--muted) 35%, transparent);
+}
+.box .box-head {
+  margin-top: 1px;
+}
+/* a box's last error, on one line (the whole of it in the tooltip and its log view) */
+.box-error {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--c);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.box-note {
+  display: block;
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.box-foot {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.box-foot .hint {
+  margin: 0;
+}
+button.link.on {
+  text-decoration: underline;
+  font-weight: 600;
+}
+button.link.found {
+  font-size: 12px;
+  padding: 0;
+}
+/* "Script" beside the ⓘ: opens the step's file in the user's editor */
+button.script-link {
+  border: none;
+  background: none;
+  padding: 0 0 0 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+button.script-link:hover {
+  color: var(--accent);
+  background: none;
+  text-decoration: underline;
+}
+
+/* the run bar's Stop, at the end of its heading */
+.runbar-head {
+  align-items: center;
+}
+.runbar .stop {
+  margin-inline-start: 10px;
+}
+
+/* ---------------------------------------------------------------- a step's log, inline in the panel */
+
+.log {
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  overflow: hidden;
+}
+.log-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+  user-select: none;
+}
+.log pre {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  user-select: text;
+}
+.detail > .log pre {
+  max-height: min(60vh, 640px); /* a step's own log view: the panel is all log */
+}
+
+/* ---------------------------------------------------------------- set aside */
+
+.s-aside {
+  --c: var(--muted);
+}
+.row.is-aside .title {
+  color: var(--muted);
+}
+.filter .count {
+  color: var(--muted);
+}
+/* under the step where an item stopped, and at the top of a set-aside item's trail */
+.what-now {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--hover);
+  font-size: 13px;
+  user-select: none;
+}
+.aside-row {
+  margin: 0 0 8px;
+  user-select: text;
+}
+.small-text {
+  font-size: 12px;
+}
+.aside-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.aside-form input.reason {
+  width: 220px;
+  font-size: 12.5px;
 }

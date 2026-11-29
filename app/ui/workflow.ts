@@ -1,10 +1,11 @@
 // The window: a project's pipeline as a live diagram (counts per step, each box tinted by how it stands), its
-// items with a dot per step, and one item's trail (each step's status, attempts, outputs, and its log inline
-// under it), plus the actions (start, run, retry, set aside, stop) and the settings shown on the boxes. Data
-// comes from the server's API (src/routes.ts); live updates arrive as Server-Sent Events, and every part is
-// redrawn from the latest snapshot. The top bar is the window's title bar: only the app's name lives there.
+// items with a dot per step, and the inspector on the right (an item's trail: each step's status, attempts,
+// outputs, and its log inline under it; or a step's own log), plus the actions (start, run, retry, set aside,
+// stop) and the settings shown on the boxes. Data comes from the server's API (src/routes.ts); live updates
+// arrive as Server-Sent Events, and every part is redrawn from the latest snapshot. The top bar is the
+// window's title bar: only the app's name lives there.
 
-import { animateChanges } from "./motion.ts";
+import { animateChanges, landFlyers } from "./motion.ts";
 import { S } from "./strings.ts";
 
 type StepStatus = "done" | "stale" | "running" | "waiting" | "failed" | "todo";
@@ -95,7 +96,7 @@ type Snapshot = {
       total: number;
       finished: number;
       queued: Record<string, number>;
-      /** End steps asked for during this run (Run now): done at its end. */
+      /** End steps asked for during this run (Run) and not taken back: done at its end. */
       alsoAfter: string[];
       running: {
         item: string | null;
@@ -219,26 +220,41 @@ function fail(err: unknown): void {
 // ---------------------------------------------------------------------------------------------- start
 
 export async function startWorkflow(): Promise<void> {
+  // the content (diagram, run bar, items) and the inspector side by side, each scrolling on its own: the
+  // inspector, when open, takes its width from the content (which narrows) rather than covering it
   put(
     $("app"),
-    h("section", { id: "trust", class: "card trust", hidden: true }),
-    h("section", { id: "diagram", class: "diagram" }),
-    h("section", { id: "runbar", class: "runbar", hidden: true }),
     h(
       "div",
-      { class: "split" },
+      { id: "content", class: "content", tabindex: -1 },
+      h("section", { id: "trust", class: "card trust", hidden: true }),
+      h("section", { id: "diagram", class: "diagram" }),
+      h("section", { id: "runbar", class: "runbar", hidden: true }),
       h("section", { id: "items", class: "items" }),
-      h("aside", { id: "detail", class: "detail", hidden: true }),
     ),
+    h("aside", { id: "detail", class: "inspector", hidden: true, tabindex: -1, "aria-label": S.inspector }),
   );
   reasonField.addEventListener("keydown", (e) => {
     if (e.key === "Enter") void confirmAside();
-    if (e.key === "Escape") cancelAside();
+    if (e.key === "Escape") {
+      e.preventDefault(); // this Escape is the field's: it doesn't also close the inspector
+      cancelAside();
+    }
   });
   document.addEventListener("click", (e) => {
     if (!(e.target as Element).closest(".menu, [data-menu]")) closeMenus();
   });
-  window.addEventListener("resize", drawConnector);
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (document.querySelector(".menu")) return closeMenus(); // a menu or an ⓘ first
+    const t = e.target as Element;
+    // the search field's own Escape (it clears it) stays its own
+    if ($("detail").hidden || (t.closest("input, select, textarea") && !$("detail").contains(t))) return;
+    closePanel();
+  });
+  // the line to the end boxes is measured from the boxes: drawn again whenever the content's width changes
+  // (the window resized, the inspector opened or closed)
+  new ResizeObserver(() => drawConnector()).observe($("content"));
   const { last } = await api<{ last: string | null }>("/api/projects");
   if (last) await open(last);
   else renderEmpty();
@@ -249,6 +265,7 @@ async function open(dir: string): Promise<void> {
   closeLive(false);
   snap = null;
   openItem = null;
+  returnKey = null;
   asking = null;
   selected.clear();
   openViews.clear();
@@ -748,7 +765,7 @@ function scriptLink(step: string, has: boolean): HTMLElement | null {
     : null;
 }
 
-/** "Log" on a box that runs once: its last run's log, in the panel on the right (following it if it runs). */
+/** "Log" on a box that runs once: its last run's log, in the inspector (following it if it runs). */
 function boxLog(step: string, st: StepState): HTMLElement | null {
   if (!st.runId) return null;
   const isOpen = live?.item === null && live.step === step && live.runId === st.runId;
@@ -756,6 +773,7 @@ function boxLog(step: string, st: StepState): HTMLElement | null {
     "button",
     {
       class: `link${isOpen ? " on" : ""}`,
+      "data-key": `log:${step}`,
       onclick: () => openLog(st.runId!, null, step, st.status === "running"),
     },
     st.status === "running" ? S.live : S.log,
@@ -908,14 +926,13 @@ function renderDiagram(force = true): void {
   p.after.forEach((a, i) => {
     const st = state.after[a.id];
     const on = settings.after[a.id];
-    // Run now during this app's run: that run does it at its end (src/runner.ts alsoAfter)
+    // Run during this app's run: that run does it at its end (src/runner.ts alsoAfter), until taken back
     const queued = !!run?.alsoAfter.includes(a.id);
-    const joinRun = snap!.runHere;
     if (i > 0) after.push(arrow(a.id));
     after.push(
       h(
         "div",
-        // switched off: plain, whatever it did last
+        // Auto off: plain, whatever it did last
         boxAttrs("box after", { after: a.id }, a.id, on ? st.status : null),
         h(
           "div",
@@ -932,44 +949,22 @@ function renderDiagram(force = true): void {
           st.at ? h("span", { class: "hint" }, S.ago(Date.now() - st.at)) : null,
           boxLog(a.id, st),
         ),
-        queued ? h("div", { class: "hint queued" }, S.queuedForEnd) : null,
         p.settings.filter((x) => x.step === a.id).map(settingControl),
-        h(
-          "div",
-          { class: "after-controls" },
-          // on: it follows a run where items were finished; off: only when you press Run now
-          h(
-            "label",
-            { class: "setting", title: S.afterSwitchHelp },
-            h("input", {
-              type: "checkbox",
-              checked: on,
-              onchange: (e: Event) =>
-                api("/api/settings", {
-                  dir: p.dir,
-                  key: `after.${a.id}`,
-                  value: (e.target as HTMLInputElement).checked,
-                }).catch(fail),
-            }),
-            h("span", {}, on ? S.afterOn : S.afterOff),
-          ),
-          h(
-            "button",
-            {
-              class: "small",
-              // a run from a terminal or the timer can't be asked: only this app's own
-              disabled: !p.trusted || (!!run && !joinRun) || queued,
-              title: joinRun ? S.atEndOfRunHelp : run ? S.busy : S.runNowHelp,
-              onclick: async () => {
-                const r = await api<{ busy?: unknown }>("/api/run", { dir: p.dir, afterFrom: a.id }).catch(
-                  fail,
-                );
-                if (r?.busy) toast(S.tooLate);
-              },
-            },
-            joinRun ? S.atEndOfRun : S.runNow,
-          ),
-        ),
+        queued
+          ? h(
+              "div",
+              { class: "hint queued" },
+              S.runsAfterBatch,
+              snap!.runHere
+                ? h(
+                    "button",
+                    { class: "link", title: S.cancelHelp, onclick: () => void cancelAlso(a.id) },
+                    S.cancel,
+                  )
+                : null,
+            )
+          : null,
+        h("div", { class: "after-controls" }, autoSwitch(a.id, on), endRunButton(a.id, queued)),
         strip(a.id),
       ),
     );
@@ -1032,6 +1027,80 @@ function drawConnector(): void {
 
 const SVG = "http://www.w3.org/2000/svg";
 
+/**
+ * An end box's Auto switch (the setting `after.<id>`): on, it runs at the end of every run in which items
+ * went through the last step; off, only when its Run is pressed. One fixed label: the switch's position says
+ * which, rather than a label that changes with it.
+ */
+function autoSwitch(step: string, on: boolean): HTMLElement {
+  const p = snap!.project;
+  return h(
+    "label",
+    { class: "switch", title: S.autoHelp },
+    h("input", {
+      type: "checkbox",
+      role: "switch",
+      checked: on,
+      "aria-description": S.autoHelp,
+      onchange: (e: Event) =>
+        api("/api/settings", {
+          dir: p.dir,
+          key: `after.${step}`,
+          value: (e.target as HTMLInputElement).checked,
+        }).catch(fail),
+    }),
+    h("span", { class: "track", "aria-hidden": "true" }),
+    h("span", {}, S.auto),
+  );
+}
+
+/**
+ * An end box's Run, always called that: with no run going it runs the step now (and the Auto ones after it);
+ * during this app's own run it asks that run to do it once its items are through (src/runner.ts alsoAfter),
+ * which the box then says, with Cancel. A run from a terminal or the timer can't be asked: disabled, and
+ * the tooltip says why (on a wrapper: a disabled button gets no pointer events in every engine).
+ */
+function endRunButton(step: string, queued: boolean): HTMLElement {
+  const p = snap!.project;
+  const run = snap!.state.run;
+  const other = !!run && !snap!.runHere;
+  const why = !p.trusted
+    ? S.trustFirst
+    : other
+      ? S.otherRun
+      : queued
+        ? S.alreadyAsked
+        : run
+          ? S.runAfterBatchHelp
+          : S.runHelp;
+  return h(
+    "span",
+    { title: why },
+    h(
+      "button",
+      {
+        class: "small",
+        disabled: !p.trusted || other || queued,
+        "aria-description": why,
+        onclick: async () => {
+          const r = await api<{ busy?: unknown }>("/api/run", { dir: p.dir, afterFrom: step }).catch(fail);
+          if (r?.busy) toast(S.tooLate);
+        },
+      },
+      S.run,
+    ),
+  );
+}
+
+/** Cancel under "Runs after this batch": the run going takes the end step back (too late once it started). */
+async function cancelAlso(step: string): Promise<void> {
+  if (!snap) return;
+  const r = await api<{ tooLate?: boolean }>("/api/run/also/cancel", { dir: snap.project.dir, step }).catch(
+    fail,
+  );
+  if (r?.tooLate) toast(S.cancelTooLate);
+}
+
 // ---------------------------------------------------------------------------------------------- run bar
 
 function renderRunbar(): void {
@@ -1072,11 +1141,23 @@ function renderRunbar(): void {
         h(
           "div",
           { class: "now-row" },
-          h("button", { class: "chip s-running", onclick: () => r.item && showItem(r.item) }, label(r)),
-          // that item (or step) in the panel on the right, its log following
           h(
             "button",
-            { class: "link", onclick: () => openLog(run.runId, r.item, r.step, true, true) },
+            {
+              class: "chip s-running",
+              "data-key": `now:${r.item ?? ""}:${r.step}`,
+              onclick: () => (r.item ? showItem(r.item) : openLog(run.runId, null, r.step, true)),
+            },
+            label(r),
+          ),
+          // that item (or step) in the inspector, its log following
+          h(
+            "button",
+            {
+              class: "link",
+              "data-key": `live:${r.item ?? ""}:${r.step}`,
+              onclick: () => openLog(run.runId, r.item, r.step, true, true),
+            },
             S.live,
           ),
           r.progress
@@ -1127,6 +1208,7 @@ function renderItems(): void {
     field = h("input", {
       type: "search",
       placeholder: S.search,
+      "data-key": "search",
       oninput: (e: Event) => {
         search = (e.target as HTMLInputElement).value;
         renderItems();
@@ -1173,15 +1255,26 @@ function renderItems(): void {
       "div",
       {
         class: `row ${openItem === i.id ? "open" : ""} ${i.status === "aside" ? "is-aside" : ""}`,
+        // reachable with Tab, opened with Enter or Space, like a button
+        tabindex: 0,
+        "data-key": `row:${i.id}`,
+        "aria-current": openItem === i.id ? "true" : null,
         onclick: (e: Event) => {
           if ((e.target as Element).closest("input")) return;
-          select(i.id);
+          showItem(i.id);
+        },
+        onkeydown: (e: Event) => {
+          const k = (e as KeyboardEvent).key;
+          if ((k !== "Enter" && k !== " ") || (e.target as Element).closest("input")) return;
+          e.preventDefault();
+          showItem(i.id);
         },
       },
       h("input", {
         type: "checkbox",
         checked: selected.has(i.id),
         "aria-label": i.id,
+        "data-key": `tick:${i.id}`,
         onchange: (e: Event) => {
           if ((e.target as HTMLInputElement).checked) selected.add(i.id);
           else selected.delete(i.id);
@@ -1222,6 +1315,10 @@ function renderItems(): void {
       h("span", { class: "when muted" }, i.touched ? S.ago(Date.now() - i.touched) : ""),
     ),
   );
+  // the list is drawn anew with each snapshot: what had the focus in it gets it back (found by its data-key)
+  const focused = el.contains(document.activeElement)
+    ? ((document.activeElement as HTMLElement).dataset.key ?? null)
+    : null;
   put(
     el,
     head,
@@ -1246,6 +1343,8 @@ function renderItems(): void {
     ),
     h("div", { class: "list" }, rows.length ? rows : h("p", { class: "muted" }, S.none)),
   );
+  if (focused && !el.contains(document.activeElement))
+    el.querySelector<HTMLElement>(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 }
 
 /** Once items are ticked: run exactly those (each from where it stopped), set them aside, or clear the ticks. */
@@ -1310,19 +1409,12 @@ function runShownButton(list: Item[]): HTMLElement | null {
   );
 }
 
-/** Opens an item's trail in the panel (a second click on its row closes it). */
-function select(id: string): void {
-  if (openItem !== id) return showItem(id);
-  openItem = null;
-  closeLive(false);
-  if (asking && asking !== "selection") asking = null;
-  renderItems();
-  void renderDetail();
-}
-
-/** Shows this item in the panel (keeping its log open if one is). */
+/** Shows this item in the inspector, from the top (keeping its log open if one is). */
 function showItem(id: string): void {
-  if (openItem !== id) {
+  const opening = panelOpening();
+  const changed = openItem !== id;
+  const stepLog = live?.item === null;
+  if (changed) {
     openItem = id;
     openViews.clear();
     if (live && live.item !== id) closeLive(false);
@@ -1330,14 +1422,82 @@ function showItem(id: string): void {
   }
   openItemTouched = "";
   renderItems();
-  void renderDetail();
+  if (stepLog) renderDiagram(); // its box's Log no longer shows open
+  void renderDetail().then(() => panelOpened(opening, changed));
 }
 
-// ---------------------------------------------------------------------------------------------- item panel
+// ---------------------------------------------------------------------------------------------- inspector
 
 /**
- * The panel on the right: an item's trail, or (for a step without items: the source, the end steps) that
- * step's log alone. A step's log opens inline, under that step.
+ * The inspector: a panel on the right, the window's height below the title bar, that narrows the content
+ * instead of covering it (on a narrow window it takes the whole width, with "← Back"). It shows whatever was
+ * clicked last (an item, a step's log, Live from the run bar) from its top, and stays open until Close or
+ * Escape. The focus goes into it when it opens and back to what opened it when it closes: that element is
+ * found again by its data-key, since the list and the boxes are drawn anew meanwhile.
+ */
+let returnKey: string | null = null;
+
+/** Before something is shown in the inspector: whether it is opening now (and what to give the focus back to). */
+function panelOpening(): boolean {
+  const panel = $("detail");
+  const a = document.activeElement as HTMLElement | null;
+  if (a && !panel.contains(a)) returnKey = a.closest<HTMLElement>("[data-key]")?.dataset.key ?? returnKey;
+  const opening = panel.hidden !== false; // hidden, or "until-found"
+  if (opening) landFlyers(); // the content is about to narrow (or, on a narrow window, go)
+  return opening;
+}
+
+/** Once drawn: something new starts at the top, and a panel that just opened takes the focus. */
+function panelOpened(opening: boolean, fresh: boolean): void {
+  const panel = $("detail");
+  if (panel.hidden) return;
+  if (fresh) panel.scrollTop = 0;
+  if (opening) panel.focus({ preventScroll: true });
+}
+
+/** Close, ← Back, Escape: the content gets the whole width back, and the focus goes back where it was. */
+function closePanel(): void {
+  const panel = $("detail");
+  const hadFocus = panel.contains(document.activeElement) || document.activeElement === document.body;
+  const stepLog = live?.item === null;
+  landFlyers(); // the content is about to widen
+  openItem = null;
+  openViews.clear();
+  if (asking && asking !== "selection") asking = null;
+  closeLive(false);
+  renderItems();
+  if (stepLog) renderDiagram();
+  void renderDetail();
+  if (hadFocus) {
+    const back = returnKey
+      ? document.querySelector<HTMLElement>(`#content [data-key="${CSS.escape(returnKey)}"]`)
+      : null;
+    (back ?? $("content")).focus();
+  }
+  returnKey = null;
+}
+
+/** The inspector's heading: "← Back" (a narrow window, where it covers the content) or Close. */
+function panelHead(...title: Child[]): HTMLElement {
+  return h(
+    "div",
+    { class: "detail-head" },
+    h("button", { class: "link back", onclick: closePanel }, S.back),
+    h("div", { class: "grow" }, title),
+    h("button", { class: "link close", onclick: closePanel }, S.close),
+  );
+}
+
+/** Draws the inspector's content; if the focus was in it, it stays in it (the old elements are gone). */
+function putPanel(el: HTMLElement, ...children: (Child | Child[])[]): void {
+  const had = el.contains(document.activeElement);
+  put(el, ...children);
+  if (had && !el.contains(document.activeElement)) el.focus({ preventScroll: true });
+}
+
+/**
+ * The inspector's content: an item's trail, or (for a step without items: the source, the end steps) that
+ * step's log alone. An item step's log opens inline, under that step.
  */
 async function renderDetail(): Promise<void> {
   const el = $("detail");
@@ -1362,18 +1522,12 @@ async function renderDetail(): Promise<void> {
   if (!trail || trail.id !== openItem || !snap) return;
   const busy = !p.trusted || !!snap.state.run;
   el.hidden = false;
-  put(
+  el.classList.remove("step-view");
+  putPanel(
     el,
-    h(
-      "div",
-      { class: "detail-head" },
-      h(
-        "div",
-        {},
-        h("h2", { dir: "auto" }, trail.title || trail.id),
-        h("div", { class: "id" }, trail.id, " ", pill(trail.status)),
-      ),
-      h("button", { class: "link", onclick: () => select(openItem!) }, S.close),
+    panelHead(
+      h("h2", { dir: "auto" }, trail.title || trail.id),
+      h("div", { class: "id" }, trail.id, " ", pill(trail.status)),
     ),
     trail.aside
       ? h(
@@ -1545,24 +1699,18 @@ function renderStepLog(): void {
   const st = l.step === "find" ? snap!.state.find : snap!.state.after[l.step];
   const sameRun = st?.runId === l.runId;
   el.hidden = false;
-  put(
+  el.classList.add("step-view"); // all log: it fills the inspector's height
+  putPanel(
     el,
-    h(
-      "div",
-      { class: "detail-head" },
+    panelHead(
+      h("h2", {}, S.stepLog(stepLabel(l.step))),
       h(
         "div",
-        {},
-        h("h2", {}, S.stepLog(stepLabel(l.step))),
-        h(
-          "div",
-          { class: "id" },
-          sameRun && st ? pill(st.status) : null,
-          " ",
-          sameRun && st?.at ? S.ago(Date.now() - st.at) : l.t ? new Date(l.t).toLocaleString() : "",
-        ),
+        { class: "id" },
+        sameRun && st ? pill(st.status) : null,
+        " ",
+        sameRun && st?.at ? S.ago(Date.now() - st.at) : l.t ? new Date(l.t).toLocaleString() : "",
       ),
-      h("button", { class: "link", onclick: () => closeLive() }, S.close),
     ),
     sameRun && st?.error && st.status !== "done" ? h("pre", { class: "error", dir: "auto" }, st.error) : null,
     l.el,
@@ -1637,8 +1785,9 @@ const LIVE_LINES = 5000;
 const ESCAPES = /\u001b\[[0-9;?]*[A-Za-z]|\u001b\][^\u0007]*\u0007/g;
 
 /**
- * Opens a step's log in the panel: under its step in the item's trail, or (no item) as the panel's view.
- * The same log again closes it. `reveal` scrolls the panel to it (from the run bar, far above).
+ * Opens a step's log in the inspector: under its step in the item's trail, or (no item) as the inspector's
+ * view. In a trail, the same log again closes it; a step's own log view stays (Close closes it). `reveal`
+ * scrolls the inspector to it (Live from the run bar).
  */
 function openLog(
   runId: string,
@@ -1649,9 +1798,11 @@ function openLog(
   t: number | null = null,
 ): void {
   if (live && live.runId === runId && live.item === item && live.step === step && !reveal) {
-    closeLive();
+    if (item) closeLive();
     return;
   }
+  const opening = panelOpening();
+  const fresh = item === null || openItem !== item;
   closeLive(false);
   const pre = h("pre", { dir: "auto" });
   const l: Live = {
@@ -1691,7 +1842,8 @@ function openLog(
   }
   openItemTouched = "";
   void renderDetail().then(() => {
-    if (live === l) l.el.scrollIntoView({ block: "nearest", behavior: reveal ? "smooth" : "auto" });
+    panelOpened(opening, fresh);
+    if (live === l && item) l.el.scrollIntoView({ block: "nearest", behavior: reveal ? "smooth" : "auto" });
   });
   void pull(l.token);
 }
@@ -1707,7 +1859,7 @@ function closeLive(redraw = true): void {
   void renderDetail();
 }
 
-/** After the panel was drawn again: its log back where the reader left it (moving an element resets its scroll). */
+/** After the inspector was drawn again: its log back where the reader left it (moving an element resets its scroll). */
 function placeLive(): void {
   const l = live;
   if (!l?.pre.isConnected) return;

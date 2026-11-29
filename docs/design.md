@@ -78,9 +78,10 @@ Decided with the user (29 Nov 2026):
   output become the error shown.
 - `done` paths decide what is done, not the run log: work done outside the app (the evening timer, a
   terminal) shows up too.
-- Every after step has an on/off switch in the window (`on` in workflow.json is its default): on, it follows
-  a run in which an item went through the last step; off, it waits for "Run now" on its box (which runs it
-  and the ticked ones after it), e.g. build and publish once, after a long batch.
+- Every after step has an **Auto** switch in the window (`on` in workflow.json is its default; the setting
+  `after.<id>`): on, it runs at the end of every run in which an item went through the last step; off, it
+  waits for **Run** on its box (which runs it and the Auto ones after it), e.g. build and publish once, after
+  a long batch.
 - A step may say `"retryFrom": "<earlier step>"`: when it failed, a retry starts there (a check of a model's
   reply fails the same way until the reply is made again).
 - A step's **script** (the find step's and end steps' too) is what "Script" on its box opens, in the user's
@@ -141,12 +142,17 @@ Kept: the last 50 runs and their logs (older ones deleted when a run starts).
   - Each item goes through the steps in order from `from` (default: its first step not `done`); `only`
     runs one step. An item stops at its first `waiting` or `failed`.
   - Every item sets off at once; each step's gate lets `atATime` through at a time, `pauseBetween` apart.
-  - Then the after steps that are switched on, in order, if at least one item went through the last step;
-    a failed one skips the rest. "Run now" on an end box runs only the after steps, from that one.
-  - "Run now" while this app's own run goes (one run per project) joins it instead: `RunHandle.alsoAfter`
-    has that run also do the end step, and the ticked ones after it, once its items are through, even
-    switched off and even if no item finished (recorded as an `_also` line; the box says "Queued for the end
-    of this run"). Too late (the run is at that step or past it), or a run from a terminal: busy.
+  - Then the after steps on Auto, in order, if at least one item went through the last step; a failed one
+    skips the rest. Run on an end box runs only the after steps, from that one.
+  - Run while this app's own run goes (one run per project) joins it instead: `RunHandle.alsoAfter` has
+    that run also do the end step, and the Auto ones after it, once its items are through, even with its
+    Auto off and even if no item finished (recorded as an `_also` line, event "done"; the box says "Runs
+    after this batch"). Too late (the run is at that step or past it), or a run from a terminal: busy.
+  - Cancel under "Runs after this batch" takes it back: `RunHandle.cancelAlso` (`POST /api/run/also/cancel
+    {dir, step}`) removes it from the run's set, and an `_also` line with event "skipped" tells the window
+    (the latest line for a step wins). Only before that end step has started: the runner reads the set as
+    each end step comes up; after that, too late (409 `{tooLate}`). The step is then left to its Auto
+    switch.
 - Each command in its own process group (`detached`), so Stop kills it and whatever it started (codex,
   claude, yt-dlp).
 - Used by the window (through the server) and by the command line (`workflow run <folder>`: Start), which
@@ -170,7 +176,8 @@ API (all JSON, project = its folder path):
   pretty-printed by the page). Only paths declared in `workflow.json`.
 - `GET /api/log?project=&run=&id=&step=`: a step's log (`&from=<byte>`: only what came since).
 - `POST /api/run {project, items, from?, only?}` (or `{afterFrom}`: the end steps from that one; during
-  this app's run it joins that run: `{added: true}`), and `POST /api/stop {project}`.
+  this app's run it joins that run: `{added: true}`), `POST /api/run/also/cancel {dir, step}` (takes that
+  back: `{cancelled: true}`, or 409 `{tooLate: true}`), and `POST /api/stop {project}`.
 - `POST /api/open {dir, step?}`: opens workflow.json (no step) or a step's script in the user's default app
   (src/shell.ts `openPath`, Electron's `shell.openPath`; outside Electron it answers `opened: false` and the
   window says so). Nothing else: an unknown step or one without a script is refused.
@@ -196,30 +203,53 @@ hash of the trusted file is kept in the app's settings.
     purple, running teal, waiting amber, failed red, to do grey); when every item is done there, the whole
     box is tinted green;
   - a box that runs once (the source, an end step) is tinted in the colour of its last result (done green,
-    failed red, waiting amber); running keeps the teal glow; never run, or an end step switched off: plain.
+    failed red, waiting amber); running keeps the teal glow; never run, or an end step with Auto off: plain.
     Its last error shows on one line ("failed: stopped", the whole text as a tooltip and in its log view).
 - **The source's box** shows its last result: its note (when its command reported one) and "N new", the
   ids it found then (minus those set aside), a link that filters the list to them (removable like the
   others).
 - **The end steps** (commit, build, publish) are boxes like the steps, in a second row: arrows between them,
-  joined to the last step by a line labelled "once at the end" (its ⓘ says why). The only differences: each
-  has its switch ("after runs" / "only when asked") and Run now, which during this app's run reads "At the
-  end of this run" (above).
+  joined to the last step by a line labelled "once at the end" (its ⓘ says why). The only differences, one
+  switch, one button and one status line, each with a fixed wording (the user, 29 Nov 2026: a label that
+  flipped with the state, a button that changed name and a third "queued" wording were confusing):
+  - **Auto**, a small toggle switch (its tooltip: on, it runs at the end of every run in which items went
+    through the last step; off, only when you press Run);
+  - **Run**: with no run going, runs it now (and the Auto ones after it); during this app's run, asks that
+    run to do it after its items, and the box then says **"Runs after this batch"** with **Cancel**
+    (Runner, above). A run from a terminal or the timer can't be asked: Run is disabled, its tooltip says
+    why.
 - **Items** list: id, title, a dot per step, the last error or note; filters (all, unfinished, failed,
   waiting, running, out of date, set aside with its count, and a box's count or the source's "new"),
   multi-select for "Run the N selected" and "Set aside".
-- **Item panel** (right of the list): the trail, step by step: status, when, how long, its outputs shown
+- **The inspector**: a panel on the right, the full height of the window below the title bar, that
+  **pushes the content left** (the diagram, run bar and list narrow; nothing is covered). It opens at its
+  top with whatever was clicked (an item's row, a box's Log, Live or a running chip in the run bar), stays
+  open and shows whatever was clicked last; Close or Escape gives the content its whole width back (the
+  items list is then full width under the diagram). 40% of the window, between 420 and 640 px; below
+  1000 px it takes the whole width while open, with "← Back". It scrolls on its own (scrollbar hidden, like
+  the content's), its heading staying in sight. Before, the panel sat beside the list, under the diagram:
+  a click on a box near the top opened something far below, often out of view (the user, 29 Nov 2026).
+  - Focus: it moves into the inspector when it opens (not when it only changes what it shows, so Tab and
+    Enter can go row to row), and back to what opened it when it closes (found again by a `data-key`: the
+    list and the boxes are redrawn meanwhile). Rows are reachable with Tab and open with Enter or Space;
+    the list keeps the focus on the same row across its live redraws.
+  - Motion: the dots fly over the whole window from the boxes' measured places, so the line to the end
+    boxes is drawn again whenever the content's width changes (a ResizeObserver), a dot flies only between
+    boxes in sight in the content (not scrolled away, not hidden behind a full-width inspector), and dots in
+    flight go when the inspector opens or closes (their boxes moved).
+- **An item in the inspector**: the trail, step by step: status, when, how long, its outputs shown
   inline (JSON pretty-printed, text as is), buttons Run from here / Only this step. Where the item stopped
   (failed or waiting), a "What now?" row: Run from here (or "Run again from <step>" when the step says
   `retryFrom`), Set aside (an optional reason, asked inline), and its log. A set-aside item shows its reason,
   who set it aside and when, and Bring back.
-- **Logs open inline**, under their step in the item panel (no drawer over the window, the user's choice): a
+- **Logs open inline**, under their step in the item's trail (no drawer over the window, the user's choice): a
   scrollable block like a terminal (a carriage return rewrites the line, colour codes dropped, it stays at
   the bottom unless scrolled up), following a running step every 0.7 s and stopping when it ends, or the
   whole log of a finished attempt. A step without items (the source, an end step) shows its log as the
-  panel's own view ("Build log", with its whole error and Close). Every "Log" link opens there.
+  inspector's own view ("Build log", with its whole error and Close; the log fills its height). Every "Log"
+  link opens there.
 - While a run goes: a bar with progress (items done / total), what is running now (Live opens that item and
-  its running step's log in the panel), and Stop.
+  its running step's log in the inspector), and Stop.
 - The diagram is drawn again only when something it shows changed: during a run the snapshot changes every
   second (each new output line), and a box redrawn under the pointer swallowed clicks.
 

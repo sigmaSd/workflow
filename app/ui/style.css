@@ -1,6 +1,6 @@
 /* Workflow's window. One page: the top bar is the window's title bar (shell/electron/windows.ts keeps its
-   colours in step: --panel, --text; --bg is the window's background while the page loads), the content
-   scrolls below it. */
+   colours in step: --panel, --text; --bg is the window's background while the page loads); below it the
+   content and, when open, the inspector on the right, each scrolling on its own. */
 
 :root {
   --bg: #f5f6f8;
@@ -146,24 +146,33 @@ body {
   font-size: 12px;
 }
 
-/* The content: the only thing that scrolls, below the bar */
+/* Below the bar: the content and the inspector side by side, the window's whole height. Neither the page nor
+   main scrolls; each of the two does, on its own */
 main {
   flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+.content,
+.inspector {
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: none; /* the user prefers it hidden: wheel, touchpad and keys still scroll */
-  padding-block: 20px;
-  padding-inline: max(20px, calc((100% - 1100px) / 2)); /* wide content centred, the whole width scrolls */
 }
-main::-webkit-scrollbar {
+.content::-webkit-scrollbar,
+.inspector::-webkit-scrollbar {
   display: none;
 }
-/* ---------------------------------------------------------------- Workflow: diagram, items, item panel */
-
-#app {
-  padding: 16px max(20px, calc((100% - 1400px) / 2)) 32px;
+.content {
+  flex: 1 1 0;
+  min-width: 0;
+  outline: none; /* focusable only to take the focus back when the inspector closes */
+  padding: 16px max(20px, calc((100% - 1400px) / 2)) 32px; /* wide content centred, the whole width scrolls */
 }
+/* ---------------------------------------------------------------- Workflow: diagram, items, inspector */
+
 button {
   font: inherit;
   color: inherit;
@@ -445,8 +454,29 @@ code {
   margin-top: auto;
   padding-top: 8px;
 }
+/* "Runs after this batch" (Run pressed during this app's run), with Cancel */
 .queued {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  margin-top: 8px;
   color: var(--accent);
+}
+.queued button.link {
+  padding: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.queued button.link:hover {
+  color: var(--accent);
+}
+/* at the bottom of its box, right above the switch and Run */
+.box.after .queued {
+  margin-top: auto;
+}
+.box.after .queued + .after-controls {
+  margin-top: 0;
 }
 /* the line from the bottom of the last step, back along the gap, down into the first end box (an SVG over
    the diagram, drawn by drawConnector) */
@@ -526,15 +556,9 @@ code {
   gap: 6px;
 }
 
-/* items and the item panel side by side */
-.split {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+/* the items, the whole width of the content under the diagram */
+.items {
   margin-top: 16px;
-}
-.split:has(.detail:not([hidden])) {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
 }
 .items-head {
   display: flex;
@@ -578,6 +602,10 @@ code {
 .row.open {
   background: var(--accent-soft);
 }
+.row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .dots {
   display: flex;
   gap: 4px;
@@ -606,21 +634,55 @@ code {
   text-align: end;
 }
 
-.detail {
+/* the inspector: on the right, the full height below the title bar, taking its width from the content (which
+   narrows: nothing is covered); its heading stays in sight as it scrolls */
+.inspector {
+  flex: none;
+  width: clamp(420px, 40%, 640px);
   background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 14px 16px;
-  align-self: start;
-  position: sticky;
-  top: 0;
+  border-inline-start: 1px solid var(--line);
+  padding: 0 16px 16px;
+  outline: none; /* it takes the focus when it opens: its content is what is read next */
 }
 .detail-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   justify-content: space-between;
   align-items: start;
-  gap: 12px;
-  margin-bottom: 8px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 14px 0 8px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
+}
+.detail-head .back {
+  display: none;
+  flex-basis: 100%;
+  text-align: start;
+  padding: 0;
+  font-weight: 600;
+}
+.detail-head + .step {
+  border-top: none; /* the heading's own line is enough */
+}
+/* a narrow window: the inspector takes the whole width while open, "← Back" returns to the content */
+@media (max-width: 999.98px) {
+  .inspector {
+    width: 100%;
+    border-inline-start: none;
+  }
+  main:has(> .inspector:not([hidden])) > .content {
+    display: none;
+  }
+  .detail-head .back {
+    display: block;
+  }
+  .detail-head .close {
+    display: none;
+  }
 }
 .detail-head h2 {
   margin: 0 0 4px;
@@ -699,16 +761,6 @@ pre.error.small {
   flex: 1;
   min-width: 0;
   max-width: 100%;
-}
-/* a narrow window: the item panel goes above the list instead of beside it */
-@media (max-width: 1000px) {
-  .split:has(.detail:not([hidden])) {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .detail {
-    order: -1;
-    position: static;
-  }
 }
 
 /* ⓘ: a step's longer explanation, on request */
@@ -828,8 +880,65 @@ button.primary:disabled {
   gap: 8px;
   margin-top: 8px;
 }
-.after-controls .setting {
+/* an end box's Auto: a small toggle switch (a checkbox underneath: keyboard, label click and screen readers
+   as usual), its label fixed */
+.switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+.switch input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
   margin: 0;
+}
+.switch .track {
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--chip);
+  border: 1px solid var(--line-strong);
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+.switch .track::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  inset-inline-start: 1px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--muted);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.3);
+  transition: transform 0.15s;
+}
+.switch input:checked + .track {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.switch input:checked + .track::after {
+  transform: translateX(12px);
+  background: var(--on-accent);
+}
+.switch input:focus-visible + .track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.switch > span:last-child {
+  color: var(--muted);
+}
+.switch input:checked ~ span:last-child {
+  color: var(--text);
 }
 
 /* ---------------------------------------------------------------- motion (app/ui/motion.ts) */
@@ -1041,8 +1150,26 @@ button.script-link:hover {
   line-height: 1.45;
   user-select: text;
 }
-.detail > .log pre {
-  max-height: min(60vh, 640px); /* a step's own log view: the panel is all log */
+.inspector .step .log pre {
+  max-height: min(50vh, 520px);
+}
+/* a step's own log view (the source, an end step): the log fills the inspector's height */
+.inspector.step-view {
+  display: flex;
+  flex-direction: column;
+}
+.inspector.step-view > * {
+  flex: none;
+}
+.inspector.step-view > .log {
+  flex: 1 1 auto;
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+}
+.inspector.step-view > .log pre {
+  flex: 1 1 0;
+  max-height: none;
 }
 
 /* ---------------------------------------------------------------- set aside */

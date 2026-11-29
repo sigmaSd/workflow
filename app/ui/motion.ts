@@ -75,11 +75,22 @@ function boxOf(id: string): Element | null {
   return document.querySelector(`.box[data-step="${CSS.escape(id)}"]`);
 }
 
+/**
+ * Whether a box is in sight in the content area (#content): not scrolled away, and not hidden behind the
+ * inspector on a narrow window (the content isn't shown then: its boxes measure 0). The dots fly over the
+ * whole window (position: fixed), so one for a box out of sight would cross the title bar or the inspector.
+ */
+function inSight(r: DOMRect): boolean {
+  const view = document.getElementById("content")?.getBoundingClientRect();
+  if (!view || !r.width || !r.height) return false;
+  return r.bottom > view.top && r.top < view.bottom && r.right > view.left && r.left < view.right;
+}
+
 /** One dot (or one for several items, labelled with their number) from a box to another, or dropping out. */
 function fly(from: string, to: string, kind: "on" | "out" | "wait", titles: string[]): void {
   const a = boxOf(from)?.getBoundingClientRect();
   const b = boxOf(to)?.getBoundingClientRect();
-  if (!a || !b) return;
+  if (!a || !b || !inSight(a) || !inSight(b)) return;
   const dot = document.createElement("div");
   dot.className = "flyer";
   dot.title = titles.slice(0, 5).join("\n") + (titles.length > 5 ? `\n+${titles.length - 5}` : "");
@@ -119,6 +130,14 @@ function fly(from: string, to: string, kind: "on" | "out" | "wait", titles: stri
     .animate(frames, { duration: kind === "on" ? FLIGHT_MS : 900, easing: "cubic-bezier(.4,0,.2,1)" })
     .finished.catch(() => {})
     .finally(() => dot.remove());
+}
+
+/**
+ * The content's layout changed under the dots in flight (the inspector opened or closed): they would finish
+ * their trip between where the boxes were, so they go at once.
+ */
+export function landFlyers(): void {
+  for (const dot of document.querySelectorAll(".flyer")) dot.remove();
 }
 
 /** The count chips whose number changed since the last snapshot light up once. */

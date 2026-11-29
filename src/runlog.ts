@@ -50,7 +50,7 @@ export type RunEvent = {
   outputs?: { label: string; file: string }[];
   /** The command reported the item gone (and it was set aside): why. */
   gone?: string;
-  /** On an "_also" event: the end step asked for. */
+  /** On an "_also" event: the end step asked for (or taken back). */
   after?: string;
 };
 
@@ -60,7 +60,10 @@ export type RunEvent = {
  */
 export const PLAN = "_plan";
 export const ITEM_END = "_item";
-/** An end step asked for during the run (Run now, RunHandle.alsoAfter): which, in `after`. */
+/**
+ * An end step asked for during the run (Run, RunHandle.alsoAfter): which, in `after`. Its event is "done" when
+ * asked for, "skipped" when taken back (Cancel, RunHandle.cancelAlso); the latest line for a step wins.
+ */
 export const ALSO_AFTER = "_also";
 
 export type Run = { info: RunInfo; events: RunEvent[]; ended: number | null };

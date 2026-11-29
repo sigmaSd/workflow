@@ -322,7 +322,7 @@ test("run: start takes the source's new items and the unfinished ones, but not t
   expect(by).toEqual({ fresh: "done", old: "done", later: "waiting" });
 });
 
-test("end steps: switched off they wait, and Run now runs one and the ticked ones after it", async () => {
+test("end steps: with Auto off they wait, and Run runs one and the Auto ones after it", async () => {
   const dir = project();
   const config = loadConfig(dir);
   // a long batch: build and publish switched off, each switch on its own
@@ -330,11 +330,11 @@ test("end steps: switched off they wait, and Run now runs one and the ticked one
   await finish(startRun(config, { items: ["one"], by: "window" }));
   expect(existsSync(join(dir, "built"))).toBe(false);
   expect(existsSync(join(dir, "published"))).toBe(false);
-  // the batch is over: publish ticked again, then Run now on build
+  // the batch is over: publish on Auto again, then Run on build
   writeSettings(dir, { "after.build": false, "after.publish": true });
   await finish(startRun(config, { items: [], afterFrom: "build", by: "window" }));
   expect(existsSync(join(dir, "built"))).toBe(true); // asked for by name, even though off
-  expect(existsSync(join(dir, "published"))).toBe(true); // ticked, so it follows
+  expect(existsSync(join(dir, "published"))).toBe(true); // Auto, so it follows
   expect(readRuns(dir)[0].events.find((e) => e.step === "_plan")?.plan).toEqual([]);
 });
 
@@ -581,7 +581,7 @@ test("config: a step's script is the one workflow.json names, or the file its co
   ).toThrow(/inside the project/);
 });
 
-test("end steps: Run now during a run is done at its end, even switched off and with nothing finished", async () => {
+test("end steps: Run during a run is done at its end, even with Auto off and nothing finished", async () => {
   const dir = project({
     name: "also",
     items: ["out/{id}"],
@@ -602,12 +602,12 @@ test("end steps: Run now during a run is done at its end, even switched off and 
   expect(computeState(config).run?.alsoAfter).toEqual(["build"]);
   await h.finished;
   expect(existsSync(join(dir, "committed"))).toBe(false); // before the one asked for: not part of it
-  expect(existsSync(join(dir, "built"))).toBe(true); // asked for, although switched off
-  expect(existsSync(join(dir, "published"))).toBe(true); // ticked, after it
+  expect(existsSync(join(dir, "built"))).toBe(true); // asked for, although its Auto is off
+  expect(existsSync(join(dir, "published"))).toBe(true); // Auto, after it
   expect(h.alsoAfter("publish")).toBe(false); // the run is over
 });
 
-test("api: Run now on an end box during this app's run joins that run", async () => {
+test("api: Run on an end box during this app's run joins that run", async () => {
   const { createRoutes } = await import("../src/routes.ts");
   const dir = project({
     name: "also-api",
@@ -631,4 +631,81 @@ test("api: Run now on an end box during this app's run joins that run", async ()
   const { activeRun } = await import("../src/runner.ts");
   await activeRun(dir)?.finished;
   expect(existsSync(join(dir, "built"))).toBe(true);
+});
+
+test("end steps: one asked for during a run can be taken back until it starts", async () => {
+  const dir = project({
+    name: "also-cancel",
+    items: ["out/{id}"],
+    // no item finishes: only what is asked for runs at the end
+    steps: [{ id: "slow", run: "sleep 0.6; exit 1", done: "out/{id}" }],
+    after: [
+      { id: "build", run: "sleep 0.6; touch built", on: false },
+      { id: "publish", run: "touch published", on: false },
+    ],
+  });
+  const config = loadConfig(dir);
+  const h = startRun(config, { items: ["x"], by: "window" });
+  if ("busy" in h) throw new Error("busy");
+  await new Promise((r) => setTimeout(r, 150));
+  expect(h.alsoAfter("build")).toBe(true);
+  expect(h.alsoAfter("publish")).toBe(true);
+  expect(h.cancelAlso("publish")).toBe(true);
+  expect(h.cancelAlso("publish")).toBe(false); // already taken back
+  expect(h.cancelAlso("nope")).toBe(false);
+  // the run log says so: the window stops showing it ("Runs after this batch")
+  expect(computeState(config).run?.alsoAfter).toEqual(["build"]);
+  // asked again, then taken back again: the latest word counts
+  expect(h.alsoAfter("publish")).toBe(true);
+  expect(computeState(config).run?.alsoAfter).toEqual(["build", "publish"]);
+  expect(h.cancelAlso("publish")).toBe(true);
+  expect(computeState(config).run?.alsoAfter).toEqual(["build"]);
+  // once build has started, it is too late to take it back
+  for (let i = 0; i < 40 && !computeState(config).run?.running.some((r) => r.step === "build"); i++)
+    await new Promise((r) => setTimeout(r, 50));
+  expect(computeState(config).run?.running.map((r) => r.step)).toEqual(["build"]);
+  expect(h.cancelAlso("build")).toBe(false);
+  await h.finished;
+  expect(existsSync(join(dir, "built"))).toBe(true);
+  expect(existsSync(join(dir, "published"))).toBe(false); // taken back, and its Auto is off
+  const events = readRuns(dir)[0].events;
+  expect(events.filter((e) => e.step === "_also").map((e) => [e.after, e.event])).toEqual([
+    ["build", "done"],
+    ["publish", "done"],
+    ["publish", "skipped"],
+    ["publish", "done"],
+    ["publish", "skipped"],
+  ]);
+  expect(events.find((e) => e.step === "publish")?.event).toBe("skipped");
+});
+
+test("api: Cancel takes back an end step asked for during this app's run", async () => {
+  const { createRoutes } = await import("../src/routes.ts");
+  const dir = project({
+    name: "also-cancel-api",
+    items: ["out/{id}"],
+    steps: [{ id: "slow", run: "sleep 0.6; mkdir -p out && touch out/{id}", done: "out/{id}" }],
+    after: [{ id: "build", run: "touch built", on: false }],
+  });
+  const routes = createRoutes({
+    dataDir: join(dir, ".data"),
+    version: "0",
+    pickFolder: async () => null,
+    openPath: async () => false,
+  });
+  const call = async (path: string, body: unknown) =>
+    (await routes(new Request(`http://127.0.0.1${path}`, { method: "POST", body: JSON.stringify(body) })))!;
+  const opened = (await (await call("/api/projects/open", { dir })).json()) as { hash: string };
+  await call("/api/projects/trust", { dir, hash: opened.hash });
+  // no run going: nothing to take back
+  const none = await call("/api/run/also/cancel", { dir, step: "build" });
+  expect([none.status, await none.json()]).toEqual([409, { tooLate: true }]);
+  await call("/api/run", { dir, items: ["y"] });
+  expect((await call("/api/run/also/cancel", { dir, step: "nope" })).status).toBe(400);
+  await call("/api/run", { dir, afterFrom: "build" });
+  const cancelled = await call("/api/run/also/cancel", { dir, step: "build" });
+  expect([cancelled.status, await cancelled.json()]).toEqual([200, { cancelled: true }]);
+  const { activeRun } = await import("../src/runner.ts");
+  await activeRun(dir)?.finished;
+  expect(existsSync(join(dir, "built"))).toBe(false); // taken back, and its Auto is off
 });

@@ -213,7 +213,7 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         const p = project(str(body.dir));
         if (p instanceof Response) return p;
         if (!p.trusted) return json({ error: "trust this project's workflow.json first" }, 403);
-        // "Run now" on an end box: only the steps at the end, from that one
+        // Run on an end box: only the steps at the end, from that one
         const afterFrom = str(body.afterFrom);
         if (afterFrom) {
           if (!p.config.after.some((a) => a.id === afterFrom)) return json({ error: "bad run request" }, 400);
@@ -241,6 +241,16 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
           return json({ error: "bad run request" }, 400);
         const h = startRun(p.config, { items: items as RunRequest["items"], from, only, by: "window" });
         return "busy" in h ? json({ busy: h.busy }, 409) : json({ runId: h.runId });
+      }
+      case "POST /api/run/also/cancel": {
+        // Cancel under "Runs after this batch": the run going takes back an end step asked for during it
+        const p = project(str(body.dir));
+        if (p instanceof Response) return p;
+        const step = str(body.step);
+        if (!step || !p.config.after.some((a) => a.id === step)) return json({ error: "bad step" }, 400);
+        const going = activeRun(p.config.dir);
+        // nothing to take back (no run of this app, or it wasn't asked for), or it has started: too late
+        return going?.cancelAlso(step) ? json({ cancelled: true }) : json({ tooLate: true }, 409);
       }
       case "POST /api/stop": {
         const p = project(str(body.dir));
@@ -350,7 +360,7 @@ function snapshot(config: Config, trusted: boolean, previous: Command[] | null) 
     },
     settings: effective(config, readSettings(config.dir)),
     state,
-    // the run going is this process's own: Run now on an end box can join it (RunHandle.alsoAfter)
+    // the run going is this process's own: Run on an end box can join it (RunHandle.alsoAfter)
     runHere: !!state.run && activeRun(config.dir)?.runId === state.run.runId,
   };
 }

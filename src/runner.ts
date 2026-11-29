@@ -40,7 +40,7 @@ export type RunRequest = {
   only?: string | null;
   /**
    * Only the steps at the end, from this one: it runs whatever its switch says (the user asked for it), the
-   * ones after it if they are on ("Run now" on an end box). `items` is then ignored.
+   * ones after it if their Auto is on (Run on an end box). `items` is then ignored.
    */
   afterFrom?: string | null;
   by: "window" | "terminal";
@@ -51,11 +51,16 @@ export type RunHandle = {
   finished: Promise<void>;
   stop(): void;
   /**
-   * "Run now" on an end box while this run goes (one run per project): this run also does that end step, and
-   * the ticked ones after it, once its items are through, even if its switch is off and no item finished.
+   * Run on an end box while this run goes (one run per project): this run also does that end step, and the
+   * Auto ones after it, once its items are through, even if its own Auto is off and no item finished.
    * False when it is too late (the run is at that step or past it).
    */
   alsoAfter(step: string): boolean;
+  /**
+   * Takes back an end step asked for with alsoAfter (Cancel under "Runs after this batch"): the run leaves it
+   * to its Auto switch again. False when it wasn't asked for, or it is too late (the run is at it or past it).
+   */
+  cancelAlso(step: string): boolean;
 };
 
 /** Exit code meaning "not ready, try again later" (sysexits' EX_TEMPFAIL): waiting, not failed. */
@@ -149,9 +154,17 @@ export function startRun(config: Config, req: RunRequest): RunHandle | { busy: L
       if (at < 0 || stopping || ctx.endAt >= at) return false;
       if (!ctx.also.has(step)) {
         ctx.also.add(step);
-        // in the run log, so the window shows it on the box ("at the end of this run")
+        // in the run log, so the window shows it on the box ("Runs after this batch")
         appendEvent(dir, runId, { t: Date.now(), step: ALSO_AFTER, event: "done", after: step });
       }
+      return true;
+    },
+    cancelAlso(step) {
+      const at = config.after.findIndex((a) => a.id === step);
+      // runAfter reads ctx.also as each end step comes up: one not reached yet can still be taken out
+      if (at < 0 || ctx.endAt >= at || !ctx.also.delete(step)) return false;
+      // in the run log too, so the window stops showing "Runs after this batch" (state.ts replays these)
+      appendEvent(dir, runId, { t: Date.now(), step: ALSO_AFTER, event: "skipped", after: step });
       return true;
     },
   };
@@ -165,7 +178,7 @@ type Ctx = {
   env: NodeJS.ProcessEnv;
   children: Set<ChildProcess>;
   stopped: () => boolean;
-  /** End steps asked for by name (Run now): they run even when switched off (RunHandle.alsoAfter). */
+  /** End steps asked for by name (Run): they run even with Auto off (RunHandle.alsoAfter, cancelAlso). */
   also: Set<string>;
   /** Where the end steps are: -1 before them, then the index of the one being decided or run. */
   endAt: number;
@@ -258,9 +271,9 @@ async function go(
 
   if (ctx.stopped()) return runAfter(ctx, config.after.length, afterOn);
   if (anyFinished) return runAfter(ctx, 0, afterOn);
-  // nothing new finished, but Start also finishes what was cut short: a ticked end step whose last attempt
-  // failed or was stopped (a build interrupted), and the ticked ones after it; and an end step asked for
-  // during the run (Run now) goes in any case
+  // nothing new finished, but Start also finishes what was cut short: an Auto end step whose last attempt
+  // failed or was stopped (a build interrupted), and the Auto ones after it; and an end step asked for
+  // during the run (Run, and not taken back) goes in any case
   const redo =
     req.items === "start"
       ? config.after.findIndex((a) => afterOn[a.id] && before.after[a.id]?.status === "failed")
@@ -271,9 +284,9 @@ async function go(
 }
 
 /**
- * The steps at the end, in order, from `from` (those before it are skipped): the ones switched on, and those
- * asked for by name (ctx.also, read as each comes up, so one asked for meanwhile still gets its turn); a
- * failure ends them.
+ * The steps at the end, in order, from `from` (those before it are skipped): the ones with Auto on, and those
+ * asked for by name (ctx.also, read as each comes up: one asked for meanwhile still gets its turn, one taken
+ * back meanwhile is left to its switch); a failure ends them.
  */
 async function runAfter(ctx: Ctx, from: number, on: Record<string, boolean>): Promise<void> {
   const { dir, after } = ctx.config;

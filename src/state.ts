@@ -74,7 +74,7 @@ export type CurrentRun = {
   finished: number;
   /** Step id → how many items of this run are waiting their turn for it (the queue in front of its box). */
   queued: Record<string, number>;
-  /** End steps asked for during this run (Run now): they run at its end, switched on or not. */
+  /** End steps asked for during this run (Run) and not taken back: they run at its end, Auto or not. */
   alsoAfter: string[];
   /** What is running now, with the latest line of its output and, when that line counts ("944/1647"), how far. */
   running: {
@@ -283,7 +283,7 @@ function currentRun(
     total: plan?.length ?? 0,
     finished: run.events.filter((e) => e.step === ITEM_END).length,
     queued,
-    alsoAfter: run.events.filter((e) => e.step === ALSO_AFTER && e.after).map((e) => e.after!),
+    alsoAfter: alsoAfter(run.events),
     running: [...open.values()].map((o) => {
       const printed = outputNow(logFile(dir, run.info.runId, o.item ?? undefined, o.step));
       // what the command reported (exact) wins over a count guessed from its printed line
@@ -291,6 +291,17 @@ function currentRun(
       return { ...o, ...printed, progress: told.progress ?? printed.progress, note: told.note };
     }),
   };
+}
+
+/** The end steps asked for during a run and not taken back since, in the order asked ("_also" lines). */
+function alsoAfter(events: RunEvent[]): string[] {
+  const asked = new Set<string>();
+  for (const e of events)
+    if (e.step === ALSO_AFTER && e.after) {
+      if (e.event === "skipped") asked.delete(e.after);
+      else asked.add(e.after);
+    }
+  return [...asked];
 }
 
 /** How much of a log's end is read for its latest line: enough, without reading a big log each second. */

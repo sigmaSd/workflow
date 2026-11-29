@@ -247,6 +247,11 @@ async function go(
       if (ctx.stopped()) return end("skipped");
       const gate = gates.get(step.id)!;
       if (!(await gate.enter(ctx.stopped))) return end("skipped");
+      // stopped while the gate's answer was on its way: don't start the command
+      if (ctx.stopped()) {
+        gate.leave();
+        return end("skipped");
+      }
       let outcome: Outcome;
       try {
         outcome = await exec(ctx, fill(step.run, id), id, step.id);
@@ -403,6 +408,8 @@ function exec(
       return resolve("failed");
     }
     ctx.children.add(child);
+    // Stop came in between deciding to run it and here (it found no command to end): end this one now
+    if (ctx.stopped()) kill(child);
     const finish = (code: number | null, error?: string) => {
       ctx.children.delete(child);
       try {
@@ -460,16 +467,19 @@ function tail(file: string): string | null {
 function kill(child: ChildProcess): void {
   const pid = child.pid;
   if (!pid) return;
-  try {
-    process.kill(-pid, "SIGTERM");
-  } catch {
-    /* already gone */
-  }
-  setTimeout(() => {
+  const signal = (sig: NodeJS.Signals) => {
     try {
-      process.kill(-pid, "SIGKILL");
+      process.kill(-pid, sig);
     } catch {
-      /* ended on TERM */
+      // no such group: gone, or (Stop right after a start) the command hasn't made its own group yet, so
+      // it is still a single process that the signal reaches by its pid
+      try {
+        process.kill(pid, sig);
+      } catch {
+        /* already gone */
+      }
     }
-  }, 5000).unref();
+  };
+  signal("SIGTERM");
+  setTimeout(() => signal("SIGKILL"), 5000).unref();
 }

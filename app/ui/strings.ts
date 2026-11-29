@@ -18,7 +18,9 @@ export const S = {
   removed: "(removed)",
   trust: "Trust and continue",
 
-  findNew: "Find new",
+  findNew: (items: string) => `Find new ${items}`,
+  findNewHelp: (items: string) =>
+    `Runs the project's Find (the ⓘ on its box says what it looks at), then takes each new one of the ${items} through every step, and the steps at the end.`,
   run: "Run",
   runFailed: "Retry failed and waiting",
   runUnfinished: "Run everything unfinished",

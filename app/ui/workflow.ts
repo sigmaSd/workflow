@@ -288,6 +288,21 @@ function menu(anchor: HTMLElement, entries: ([string, () => void] | null)[]): vo
     ),
   );
   document.body.append(m);
+  placeInside(m, r);
+}
+
+/**
+ * Keeps a popup inside the window: under its button, moved left as far as needed (a button near the right
+ * edge opens its menu leftwards), and above the button when there is no room below.
+ */
+function placeInside(el: HTMLElement, anchor: DOMRect): void {
+  const w = el.offsetWidth;
+  const hgt = el.offsetHeight;
+  const left = Math.max(8, Math.min(anchor.left, window.innerWidth - w - 8));
+  const below = anchor.bottom + 4;
+  const top = below + hgt > window.innerHeight - 8 && anchor.top - hgt - 4 > 8 ? anchor.top - hgt - 4 : below;
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
 }
 
 function renderBar(): void {
@@ -315,7 +330,13 @@ function renderBar(): void {
       p ? p.name : S.openProject,
       " ▾",
     ),
-    p?.hasFind ? h("button", { disabled: !canRun, onclick: () => void runItems("new") }, S.findNew) : null,
+    p?.hasFind
+      ? h(
+          "button",
+          { disabled: !canRun, title: S.findNewHelp(noun(2)), onclick: () => void runItems("new") },
+          S.findNew(noun(2)),
+        )
+      : null,
     p
       ? h(
           "button",
@@ -431,20 +452,14 @@ function about(text: string | undefined, title: string): HTMLElement | null {
         closeMenus();
         if (open?.getAttribute("data-for") === title) return; // a second click closes it
         const r = anchor.getBoundingClientRect();
-        const left = Math.max(8, Math.min(r.left, window.innerWidth - 380));
-        document.body.append(
-          h(
-            "div",
-            {
-              class: "menu about-pop",
-              "data-for": title,
-              role: "dialog",
-              style: `top:${r.bottom + 6}px;left:${left}px`,
-            },
-            h("b", {}, title),
-            text.split(/\n{2,}/).map((para) => h("p", {}, para)),
-          ),
+        const pop = h(
+          "div",
+          { class: "menu about-pop", "data-for": title, role: "dialog", style: "top:0;left:0" },
+          h("b", {}, title),
+          text.split(/\n{2,}/).map((para) => h("p", {}, para)),
         );
+        document.body.append(pop);
+        placeInside(pop, r);
       },
     },
     "ⓘ",

@@ -60,6 +60,13 @@ export const S = {
   search: "Search",
   none: "Nothing here.",
   selectAll: "Select all shown",
+  runShown: (n: number, noun: string, step: string | null) =>
+    step ? `Run these ${n} ${noun} from ${step}` : `Run these ${n} ${noun}`,
+  runShownHelp: (atATime: number, noun: string) =>
+    `${atATime} ${noun} at a time (the setting next to the project's name); each goes through the following steps in order.`,
+  runShownConfirm: (n: number, noun: string, step: string | null, atATime: number) =>
+    `Run ${n} ${noun}${step ? ` from ${step}` : ""}, ${atATime} at a time?`,
+  trustFirst: "Trust this project's workflow.json first.",
 
   runningNow: "Running",
   progress: (done: number, total: number, noun: string) => `${done} of ${total} ${noun}`,

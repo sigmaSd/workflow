@@ -753,3 +753,9 @@ button.about:hover {
   white-space: nowrap;
   font-size: 12px;
 }
+.list-head {
+  align-items: center;
+}
+.run-shown {
+  margin-inline-start: auto;
+}

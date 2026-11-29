@@ -759,8 +759,37 @@ function renderItems(): void {
             S.selectAll,
           )
         : null,
+      runShownButton(list),
     ),
     h("div", { class: "list" }, rows.length ? rows : h("p", { class: "muted" }, S.none)),
+  );
+}
+
+/**
+ * With a filter on, a button runs exactly the items shown: from the step the filter is about (the counts on a
+ * box), else each from where it stopped. As many at a time as the setting says; a big batch asks first.
+ */
+function runShownButton(list: Item[]): HTMLElement | null {
+  if (!snap || !list.length || filter.status === "all") return null;
+  const p = snap.project;
+  const from = filter.step ?? undefined;
+  const stepLabel = p.steps.find((s) => s.id === from)?.label ?? null;
+  const n = list.length;
+  return h(
+    "button",
+    {
+      class: "small primary run-shown",
+      disabled: !p.trusted || !!snap.state.run,
+      title: p.trusted ? S.runShownHelp(snap.settings.concurrency, noun(2)) : S.trustFirst,
+      onclick: () => {
+        if (n > 10 && !confirm(S.runShownConfirm(n, noun(n), stepLabel, snap!.settings.concurrency))) return;
+        void runItems(
+          list.map((i) => i.id),
+          from,
+        );
+      },
+    },
+    S.runShown(n, noun(n), stepLabel),
   );
 }
 

@@ -1,0 +1,130 @@
+// Workflow in Electron: the shell around the server. The server runs here, in the main process (a small app:
+// app/server.ts on 127.0.0.1, a free port), and only Workflow's window may talk to it: the cookie of
+// src/guard.ts is set here, in the window's session. The page is the server's, as in a browser; no preload.
+// What only Electron can do (the folder dialog) and what only it knows (the version) are handed to the server
+// as src/shell.ts's Shell. All the Electron code is in this folder; the rest of the app doesn't know it's there.
+//
+//   --dev        print a link that opens the page in a normal browser (this launch's key, for testing)
+//   --no-window  start without opening the window (testing; stop it with Ctrl+C)
+// WORKFLOW_DATA moves the app's data (src/paths.ts) and, with it, Electron's own files (userData/electron:
+// window place, journal.log, Chromium's caches); WORKFLOW_USERDATA moves only the latter. Trial runs: never the
+// real ones.
+// Development is `vp run dev` (build, pack, start with --dev): a change needs a new one — the server is
+// bundled into this main process, so it can't restart on its own. Live edits to the page: `vp dev`.
+
+import { app, type BrowserWindow, dialog, Menu, session } from "electron";
+import { createWriteStream, mkdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { entryAddress, start } from "../../app/server.ts";
+import { cookieName } from "../../src/guard.ts";
+import { APP_DIR } from "../../src/paths.ts";
+import { useShell } from "../../src/shell.ts";
+import { appMenu } from "./menu.ts";
+import { focusWindow, openWindow } from "./windows.ts";
+
+const DEV = process.argv.includes("--dev");
+const NO_WINDOW = process.argv.includes("--no-window");
+const ICON = join(APP_DIR, "app", "icon.png");
+
+const userData =
+  process.env.WORKFLOW_USERDATA || (process.env.WORKFLOW_DATA && join(process.env.WORKFLOW_DATA, "electron"));
+if (userData) app.setPath("userData", userData);
+// Chromium's own log lines: only fatal ones in the package (on GNOME's Wayland it writes one every few frames,
+// "buggy presentation feedback", harmless). All of them from the checkout.
+if (app.isPackaged) app.commandLine.appendSwitch("log-level", "3");
+
+let mainWindow: BrowserWindow | null = null;
+let quitting = false;
+
+/**
+ * The main process's output, kept for when something goes wrong (userData/journal.log, restarted past 5 MB):
+ * a desktop app's stderr goes nowhere anyone looks. Still printed too, from a terminal.
+ */
+function journal() {
+  const path = join(app.getPath("userData"), "journal.log");
+  let big = false;
+  try {
+    big = statSync(path).size > 5_000_000;
+  } catch {
+    /* none yet */
+  }
+  mkdirSync(app.getPath("userData"), { recursive: true });
+  const out = createWriteStream(path, { flags: big ? "w" : "a" });
+  out.write(`\n--- ${new Date().toISOString()} Workflow ${app.getVersion()}\n`);
+  for (const level of ["log", "warn", "error"] as const) {
+    const print = console[level].bind(console);
+    console[level] = (...args: unknown[]) => {
+      out.write(`${args.map((a) => (a instanceof Error ? (a.stack ?? a.message) : String(a))).join(" ")}\n`);
+      print(...args);
+    };
+  }
+}
+
+function createWindow(origin: string) {
+  const win = openWindow(origin, ICON); // windows.ts: our own title bar, locked down, remembered place
+  win.on("closed", () => {
+    mainWindow = null;
+    if (!quitting) app.quit(); // closing the window ends the app
+  });
+  return win;
+}
+
+async function main() {
+  journal();
+  Menu.setApplicationMenu(appMenu());
+  const ses = session.defaultSession;
+  ses.setSpellCheckerLanguages(["en-US"]); // the app's language
+  const allowed = new Set(["notifications", "clipboard-sanitized-write"]);
+  ses.setPermissionRequestHandler((_wc, permission, done) => done(allowed.has(permission)));
+  ses.setPermissionCheckHandler((_wc, permission) => allowed.has(permission));
+
+  useShell({
+    version: app.getVersion(),
+    async pickFolder() {
+      const options: Electron.OpenDialogOptions = {
+        title: "Open a project folder",
+        properties: ["openDirectory"],
+      };
+      const r = mainWindow
+        ? await dialog.showOpenDialog(mainWindow, options)
+        : await dialog.showOpenDialog(options);
+      return r.canceled ? null : (r.filePaths[0] ?? null);
+    },
+  });
+
+  const served = await start();
+  await ses.cookies.set({
+    url: served.origin,
+    name: cookieName(served.port),
+    value: served.secret,
+    httpOnly: true,
+    sameSite: "strict",
+  });
+
+  app.on("before-quit", () => {
+    quitting = true;
+    void served.close();
+  });
+  app.on("second-instance", () => {
+    if (!mainWindow) mainWindow = createWindow(served.origin);
+    focusWindow(mainWindow);
+  });
+  if (DEV) console.log(`Workflow: ${entryAddress()}`);
+  if (!NO_WINDOW) mainWindow = createWindow(served.origin);
+}
+
+// one Workflow: a second launch brings the first forward
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on("window-all-closed", () => {
+    if (!NO_WINDOW) app.quit();
+  });
+  app
+    .whenReady()
+    .then(main)
+    .catch((e: Error) => {
+      console.error(e);
+      dialog.showErrorBox("Workflow", `Workflow could not start: ${e.message}`);
+      app.quit();
+    });
+}

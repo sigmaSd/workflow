@@ -1,0 +1,52 @@
+# pnpm's settings for this project (supply-chain safety):
+# - a version published less than 3 days ago is not installed (time for a bad release to be caught);
+# - dependencies' install scripts don't run unless allowed here — none is needed (Electron fetches its
+#   runtime on first use).
+minimumReleaseAge: 4320
+
+# Vite+ bundles Vite and Vitest: packages asking for them get those same copies (vp toolchain lists them)
+overrides:
+  vite@*: "catalog:"
+  vitest@*: "catalog:"
+catalog:
+  vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
+  vite-plus: 1.8.0
+  vitest: 5.1.1 # the one vite-plus bundles (vp toolchain vitest)
+peerDependencyRules:
+  allowAny:
+    - vite
+  allowedVersions:
+    vite: "*"
+minimumReleaseAgeExclude:
+  - vite-plus
+  - "@voidzero-dev/*"
+  - oxlint
+  - "@oxlint/*"
+  - oxlint-tsgolint
+  - "@oxlint-tsgolint/*"
+  - oxfmt
+  - "@oxfmt/*"
+  - vitest
+  - "@vitest/*"
+
+# `vp update --latest` takes every package to its latest major — except @types/node: it describes the Node
+# inside Electron (24 today) and moves only when Electron's does
+updateConfig:
+  ignoreDependencies:
+    - "@types/node"
+    # Vite+ and the Vite and Vitest it bundles move together, with `vp migrate` (one by one, the vite alias
+    # stayed behind)
+    - vite-plus
+    - vite
+    - vitest
+# No electron-builder / electron-updater yet (packaging comes later, docs/design.md "Not done yet"): their
+# allowBuilds (electron-winstaller), allowedDeprecatedVersions and auditConfig entries come back with them
+# (electron-app-stack templates).
+
+# Known and checked, muted so that anything new stands out (exact versions: a newer one would warn again).
+# yuku-parser and its yuku-core: replaced by a single "yuku" package, these get no more fixes — pulled in by
+# Vite+ itself (@voidzero-dev/vite-plus-core 8.3.8001, a build tool, not in the app), they go when Vite+
+# moves on (29 Nov 2026).
+allowedDeprecatedVersions:
+  yuku-core: 0.19.0
+  yuku-parser: 0.19.0

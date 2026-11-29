@@ -1,0 +1,302 @@
+// Runs a project's pipeline (docs/design.md, "Runner"): its own commands, in its folder, a few items at a time,
+// then the after steps; every start and outcome goes to the run log (runlog.ts), every command's output to its
+// log file. Used by the window (through api.ts) and by the command line (app/cli.ts, the evening timer).
+
+import { type ChildProcess, spawn } from "node:child_process";
+import { closeSync, openSync, readFileSync } from "node:fs";
+import { type Config, fill, ID_RE } from "./config.ts";
+import {
+  appendEvent,
+  endRunLog,
+  ITEM_END,
+  type Lock,
+  logFile,
+  newRunId,
+  type Outcome,
+  PLAN,
+  readSettings,
+  releaseLock,
+  type RunInfo,
+  startRunLog,
+  takeLock,
+} from "./runlog.ts";
+import { effective, settingsEnv } from "./settings.ts";
+import { computeState, type ItemState } from "./state.ts";
+
+export type RunRequest = {
+  items: string[] | "new" | "failed" | "unfinished";
+  /** Start every item at this step (default: its first step not done). */
+  from?: string | null;
+  /** Run only this step. */
+  only?: string | null;
+  by: "window" | "terminal";
+};
+
+export type RunHandle = { runId: string; finished: Promise<void>; stop(): void };
+
+/** Exit code meaning "not ready, try again later" (sysexits' EX_TEMPFAIL): waiting, not failed. */
+export const WAIT_CODE = 75;
+/** How much of a failed command's output becomes the error shown in the window. */
+const ERROR_LINES = 12;
+const ERROR_CHARS = 1500;
+
+/** Runs going on in this process, by project folder: the window's Stop reaches them here. */
+const active = new Map<string, RunHandle>();
+
+export function activeRun(dir: string): RunHandle | undefined {
+  return active.get(dir);
+}
+
+/** Starts a run, or returns the lock of the run already going in this project. */
+export function startRun(config: Config, req: RunRequest): RunHandle | { busy: Lock } {
+  const { dir } = config;
+  const runId = newRunId();
+  const busy = takeLock(dir, runId);
+  if (busy) return { busy };
+
+  const eff = effective(config, readSettings(dir));
+  const env = settingsEnv(config, eff);
+  const info: RunInfo = {
+    type: "run",
+    runId,
+    started: Date.now(),
+    by: req.by,
+    items: req.items,
+    from: req.from ?? null,
+    only: req.only ?? null,
+    env,
+  };
+  startRunLog(dir, info);
+
+  const children = new Set<ChildProcess>();
+  let stopping = false;
+  const ctx: Ctx = {
+    config,
+    runId,
+    env: { ...process.env, ...env } as NodeJS.ProcessEnv,
+    children,
+    stopped: () => stopping,
+  };
+
+  const finished = (async () => {
+    try {
+      await go(ctx, req, eff.concurrency, eff.after);
+    } catch (err) {
+      appendEvent(dir, runId, { t: Date.now(), step: PLAN, event: "failed", error: (err as Error).message });
+    } finally {
+      endRunLog(dir, runId);
+      releaseLock(dir, runId);
+      active.delete(dir);
+    }
+  })();
+
+  const handle: RunHandle = {
+    runId,
+    finished,
+    stop() {
+      if (stopping) return;
+      stopping = true;
+      for (const child of children) kill(child);
+    },
+  };
+  active.set(dir, handle);
+  return handle;
+}
+
+type Ctx = {
+  config: Config;
+  runId: string;
+  env: NodeJS.ProcessEnv;
+  children: Set<ChildProcess>;
+  stopped: () => boolean;
+};
+
+async function go(
+  ctx: Ctx,
+  req: RunRequest,
+  concurrency: number,
+  afterOn: Record<string, boolean>,
+): Promise<void> {
+  const { config, runId } = ctx;
+  const { dir, steps } = config;
+  const byId = new Map(computeState(config).items.map((i) => [i.id, i]));
+
+  let ids: string[];
+  if (req.items === "new") {
+    ids = config.find ? await find(ctx) : [];
+    ids = ids.filter((id) => byId.get(id)?.status !== "done");
+  } else if (req.items === "failed") {
+    ids = [...byId.values()].filter((i) => i.status === "failed" || i.status === "waiting").map((i) => i.id);
+  } else if (req.items === "unfinished") {
+    ids = [...byId.values()].filter((i) => i.status !== "done").map((i) => i.id);
+  } else {
+    ids = [...new Set(req.items)].filter((id) => ID_RE.test(id));
+  }
+  appendEvent(dir, runId, { t: Date.now(), step: PLAN, event: "done", plan: ids });
+
+  const fromIndex = req.from ? steps.findIndex((s) => s.id === req.from) : -1;
+  const onlyIndex = req.only ? steps.findIndex((s) => s.id === req.only) : -1;
+  let anyDone = false;
+
+  const runItem = async (id: string) => {
+    const end = (event: Outcome) =>
+      appendEvent(dir, runId, { t: Date.now(), item: id, step: ITEM_END, event });
+    if (ctx.stopped()) return end("skipped");
+    let todo: typeof steps;
+    if (onlyIndex >= 0) todo = [steps[onlyIndex]];
+    else if (fromIndex >= 0) todo = steps.slice(fromIndex);
+    else todo = steps.slice(firstToDo(byId.get(id), config));
+    if (!todo.length) return end("skipped");
+    for (const step of todo) {
+      if (ctx.stopped()) return end("skipped");
+      const outcome = await exec(ctx, fill(step.run, id), id, step.id);
+      if (outcome === "done") anyDone = true;
+      else return end(outcome);
+    }
+    end("done");
+  };
+
+  // a small pool: `concurrency` items in flight, each going through its steps in order
+  const queue = [...ids];
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+      for (let id = queue.shift(); id !== undefined; id = queue.shift()) await runItem(id);
+    }),
+  );
+
+  if (!anyDone || ctx.stopped()) {
+    for (const a of config.after) appendEvent(dir, runId, { t: Date.now(), step: a.id, event: "skipped" });
+    return;
+  }
+  for (const a of config.after) {
+    if (!afterOn[a.id] || ctx.stopped()) {
+      appendEvent(dir, runId, { t: Date.now(), step: a.id, event: "skipped" });
+      continue;
+    }
+    if ((await exec(ctx, a.run, undefined, a.id)) !== "done") break; // don't publish what didn't build
+  }
+}
+
+/** The index of the item's first step that isn't done; past the end when its last step is done. */
+function firstToDo(item: ItemState | undefined, config: Config): number {
+  if (!item) return 0;
+  if (item.status === "done") return config.steps.length;
+  const i = config.steps.findIndex((s) => item.steps[s.id]?.status !== "done");
+  return i < 0 ? config.steps.length : i;
+}
+
+/** Runs the project's find command; its output lines "id" or "id<TAB>title" are the new items. */
+async function find(ctx: Ctx): Promise<string[]> {
+  const { dir } = ctx.config;
+  const outcome = await exec(ctx, ctx.config.find!.run, undefined, "find", true);
+  if (outcome !== "done") return [];
+  const found: { id: string; title: string }[] = [];
+  for (const line of readFileSync(logFile(dir, ctx.runId, undefined, "find"), "utf8").split("\n")) {
+    const [id, ...rest] = line.trim().split("\t");
+    if (id && ID_RE.test(id) && !found.some((f) => f.id === id))
+      found.push({ id, title: rest.join(" ").trim() });
+  }
+  appendEvent(dir, ctx.runId, { t: Date.now(), step: "find", event: "done", found });
+  return found.map((f) => f.id);
+}
+
+/**
+ * Runs one command with `sh -c` in the project folder, output to its log file, in its own process group (so
+ * Stop also ends what it started). Records start and outcome; `quietDone` leaves the "done" event to the caller.
+ */
+function exec(
+  ctx: Ctx,
+  command: string,
+  item: string | undefined,
+  step: string,
+  quietDone = false,
+): Promise<Outcome> {
+  const { dir } = ctx.config;
+  const log = logFile(dir, ctx.runId, item, step);
+  const started = Date.now();
+  appendEvent(dir, ctx.runId, { t: started, item, step, event: "start" });
+  const fd = openSync(log, "a");
+  return new Promise((resolve) => {
+    let child: ChildProcess;
+    try {
+      child = spawn("sh", ["-c", command], {
+        cwd: dir,
+        env: ctx.env,
+        detached: true,
+        stdio: ["ignore", fd, fd],
+      });
+    } catch (err) {
+      closeSync(fd);
+      appendEvent(dir, ctx.runId, {
+        t: Date.now(),
+        item,
+        step,
+        event: "failed",
+        error: (err as Error).message,
+      });
+      return resolve("failed");
+    }
+    ctx.children.add(child);
+    const finish = (code: number | null, error?: string) => {
+      ctx.children.delete(child);
+      try {
+        closeSync(fd);
+      } catch {
+        /* already closed */
+      }
+      const ms = Date.now() - started;
+      const outcome: Outcome = code === 0 ? "done" : code === WAIT_CODE ? "waiting" : "failed";
+      const message =
+        outcome === "done"
+          ? undefined
+          : ctx.stopped() && code !== 0
+            ? "stopped"
+            : (error ?? tail(log) ?? `exited with code ${code}`);
+      if (!(quietDone && outcome === "done"))
+        appendEvent(dir, ctx.runId, {
+          t: Date.now(),
+          item,
+          step,
+          event: outcome,
+          code: code ?? undefined,
+          ms,
+          error: message,
+        });
+      resolve(outcome);
+    };
+    child.on("error", (err) => finish(null, err.message));
+    child.on("close", (code) => finish(code));
+  });
+}
+
+/** The last lines of a log: what a failed command said about why. */
+function tail(file: string): string | null {
+  try {
+    const lines = readFileSync(file, "utf8")
+      .split("\n")
+      .map((l) => l.trimEnd())
+      .filter(Boolean);
+    const text = lines.slice(-ERROR_LINES).join("\n");
+    return text ? text.slice(-ERROR_CHARS) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Ends a command and everything it started (its process group): TERM, then KILL if still there after 5 s. */
+function kill(child: ChildProcess): void {
+  const pid = child.pid;
+  if (!pid) return;
+  try {
+    process.kill(-pid, "SIGTERM");
+  } catch {
+    /* already gone */
+  }
+  setTimeout(() => {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      /* ended on TERM */
+    }
+  }, 5000).unref();
+}

@@ -1,0 +1,91 @@
+// Every string the window shows, in one place (English for now; kept as keys so .po translations can follow,
+// node-ts-stack "Translations"). Functions take what varies.
+
+export const S = {
+  openProject: "Open folder…",
+  recent: "Recent",
+  forget: "Forget",
+  noProject: "Open a project folder that has a workflow.json to see its pipeline.",
+  configProblems: "This project's workflow.json has problems:",
+
+  trustTitle: "Run this project's commands?",
+  trustText:
+    "Workflow runs the commands in this workflow.json as you, in the project folder, like an npm script. Look at them before you go on.",
+  trustChanged: "workflow.json changed since you last trusted it.",
+  trust: "Trust and continue",
+
+  findNew: "Find new",
+  run: "Run",
+  runFailed: "Retry failed and waiting",
+  runUnfinished: "Run everything unfinished",
+  runSelected: (n: number) => `Run the ${n} selected`,
+  stop: "Stop",
+  busy: "A run is already going in this project.",
+
+  atATime: "at a time",
+  find: "Find",
+  thenLabel: "Then",
+  on: "On",
+  off: "Off",
+  settings: "Settings",
+
+  status: {
+    done: "done",
+    stale: "out of date",
+    running: "running",
+    waiting: "waiting",
+    failed: "failed",
+    todo: "to do",
+  } as Record<string, string>,
+  statusHelp: {
+    done: "Its file is there.",
+    stale: "Done before an earlier step was redone: run it again to bring it up to date.",
+    running: "Running now.",
+    waiting: "Not ready yet (the command said: try later).",
+    failed: "The last attempt failed.",
+    todo: "Not done yet.",
+  } as Record<string, string>,
+
+  filters: {
+    all: "All",
+    unfinished: "Unfinished",
+    failed: "Failed",
+    waiting: "Waiting",
+    running: "Running",
+    stale: "Out of date",
+  } as Record<string, string>,
+  search: "Search",
+  none: "Nothing here.",
+  selectAll: "Select all shown",
+
+  runningNow: "Running",
+  progress: (done: number, total: number, noun: string) => `${done} of ${total} ${noun}`,
+  findingItems: "Finding new items…",
+
+  runFromHere: "Run from here",
+  runOnly: "Only this step",
+  attempts: "Attempts",
+  log: "Log",
+  outputs: "Output",
+  notWritten: "not written yet",
+  truncated: (kb: number) => `Only the first ${kb} KB are shown.`,
+  close: "Close",
+  noAttempts: "Not run from Workflow yet.",
+  by: { window: "from the window", terminal: "from a terminal" } as Record<string, string>,
+
+  ago: (ms: number) => {
+    const s = Math.round(ms / 1000);
+    if (s < 60) return "just now";
+    const m = Math.round(s / 60);
+    if (m < 60) return `${m} min ago`;
+    const h = Math.round(m / 60);
+    if (h < 48) return `${h} h ago`;
+    return `${Math.round(h / 24)} days ago`;
+  },
+  took: (ms: number) => {
+    const s = Math.round(ms / 1000);
+    if (s < 60) return `${s} s`;
+    const m = Math.floor(s / 60);
+    return m < 60 ? `${m} min ${s % 60} s` : `${Math.floor(m / 60)} h ${m % 60} min`;
+  },
+};

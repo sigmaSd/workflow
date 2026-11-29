@@ -1,0 +1,140 @@
+// The window's API (src/routes.ts) without a server: what it refuses (unknown projects, untrusted runs, files
+// and logs it doesn't declare) and what it serves (state, an item's trail, outputs, logs, settings).
+
+import "./_env.ts";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "vite-plus/test";
+import { createRoutes } from "../src/routes.ts";
+
+const root = new URL(
+  `../node_modules/.cache/workflow-tests/routes-${process.env.VITEST_POOL_ID ?? 0}/`,
+  import.meta.url,
+).pathname;
+let n = 0;
+
+function setup() {
+  const base = join(root, `t${++n}`);
+  rmSync(base, { recursive: true, force: true });
+  const dir = join(base, "project");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "workflow.json"),
+    JSON.stringify({
+      name: "demo",
+      items: ["out/{id}.txt"],
+      steps: [
+        {
+          id: "make",
+          run: "mkdir -p out && echo made {id} > out/{id}.txt",
+          done: "out/{id}.txt",
+          outputs: [{ label: "Text", file: "out/{id}.txt" }],
+        },
+      ],
+      settings: [{ id: "level", label: "Level", env: "LEVEL", type: "number", min: 1, max: 3, default: 1 }],
+    }),
+  );
+  writeFileSync(join(base, "secret.txt"), "not yours");
+  let picked: string | null = null;
+  const routes = createRoutes({
+    dataDir: join(base, "data"),
+    version: "9.9.9",
+    pickFolder: async () => picked,
+  });
+  const call = async (method: string, path: string, body?: unknown) => {
+    const res = await routes(
+      new Request(
+        `http://127.0.0.1${path}`,
+        body === undefined ? { method } : { method, body: JSON.stringify(body) },
+      ),
+    );
+    return res ? { status: res.status, data: (await res.json()) as Record<string, any> } : null;
+  };
+  return { dir, call, pick: (d: string | null) => (picked = d) };
+}
+
+const qs = (dir: string) => `project=${encodeURIComponent(dir)}`;
+
+test("api: a project must be opened before it is served, and trusted before anything runs", async () => {
+  const { dir, call } = setup();
+  expect((await call("GET", `/api/state?${qs(dir)}`))?.status).toBe(404);
+
+  const opened = await call("POST", "/api/projects/open", { dir });
+  expect(opened?.data).toMatchObject({ name: "demo", trusted: false });
+  expect(opened?.data.commands).toEqual([
+    { step: "make", run: "mkdir -p out && echo made {id} > out/{id}.txt" },
+  ]);
+
+  expect((await call("POST", "/api/run", { dir, items: ["a"] }))?.status).toBe(403);
+  // trust is for the file the user saw: another hash is refused
+  expect((await call("POST", "/api/projects/trust", { dir, hash: "0".repeat(64) }))?.status).toBe(409);
+  expect((await call("POST", "/api/projects/trust", { dir, hash: opened?.data.hash }))?.status).toBe(200);
+
+  const run = await call("POST", "/api/run", { dir, items: ["a"] });
+  expect(run?.data.runId).toMatch(/^\d{8}-\d{6}-/);
+  for (let i = 0; i < 50 && (await call("GET", `/api/state?${qs(dir)}`))?.data.state.run; i++)
+    await new Promise((r) => setTimeout(r, 50));
+  const state = (await call("GET", `/api/state?${qs(dir)}`))?.data;
+  expect(state?.state.items[0]).toMatchObject({ id: "a", status: "done" });
+
+  // a changed workflow.json needs trusting again
+  writeFileSync(
+    join(dir, "workflow.json"),
+    JSON.stringify({
+      name: "demo",
+      items: ["out/{id}.txt"],
+      steps: [{ id: "make", run: "rm -rf ~ # {id}" }],
+    }),
+  );
+  expect((await call("GET", `/api/state?${qs(dir)}`))?.data.project.trusted).toBe(false);
+  expect((await call("POST", "/api/run", { dir, items: ["a"] }))?.status).toBe(403);
+});
+
+test("api: outputs and logs are served only as declared, never other files", async () => {
+  const { dir, call } = setup();
+  const { data } = (await call("POST", "/api/projects/open", { dir }))!;
+  await call("POST", "/api/projects/trust", { dir, hash: data.hash });
+  const { data: run } = (await call("POST", "/api/run", { dir, items: ["b"] }))!;
+  for (let i = 0; i < 50 && (await call("GET", `/api/state?${qs(dir)}`))?.data.state.run; i++)
+    await new Promise((r) => setTimeout(r, 50));
+
+  const file = await call("GET", `/api/file?${qs(dir)}&id=b&step=make&output=0`);
+  expect(file?.data.text).toBe("made b\n");
+  const trail = await call("GET", `/api/item?${qs(dir)}&id=b`);
+  expect(trail?.data.steps[0].attempts[0]).toMatchObject({ event: "done", runId: run.runId });
+  expect((await call("GET", `/api/log?${qs(dir)}&run=${run.runId}&id=b&step=make`))?.status).toBe(200);
+
+  expect((await call("GET", `/api/file?${qs(dir)}&id=../secret&step=make&output=0`))?.status).toBe(404);
+  expect((await call("GET", `/api/file?${qs(dir)}&id=b&step=make&output=5`))?.status).toBe(404);
+  expect((await call("GET", `/api/log?${qs(dir)}&run=../..&id=b&step=make`))?.status).toBe(404);
+  expect((await call("GET", `/api/log?${qs(dir)}&run=${run.runId}&id=b&step=nope`))?.status).toBe(404);
+});
+
+test("api: settings are checked against workflow.json before they are saved", async () => {
+  const { dir, call } = setup();
+  await call("POST", "/api/projects/open", { dir });
+  expect((await call("POST", "/api/settings", { dir, key: "level", value: 9 }))?.status).toBe(400);
+  expect((await call("POST", "/api/settings", { dir, key: "nope", value: 1 }))?.status).toBe(400);
+  expect(
+    (await call("POST", "/api/settings", { dir, key: "concurrency", value: 4 }))?.data.settings,
+  ).toMatchObject({
+    values: { level: 1 },
+    concurrency: 4,
+  });
+  expect(
+    (await call("POST", "/api/settings", { dir, key: "level", value: 3 }))?.data.settings.values.level,
+  ).toBe(3);
+});
+
+test("api: the folder picker opens a project, and a folder without workflow.json says why", async () => {
+  const { dir, call, pick } = setup();
+  pick(null);
+  expect((await call("POST", "/api/projects/pick", {}))?.data).toEqual({ cancelled: true });
+  pick(join(dir, ".."));
+  const bad = await call("POST", "/api/projects/pick", {});
+  expect(bad?.status).toBe(422);
+  expect(bad?.data.problems[0]).toContain("no workflow.json");
+  pick(dir);
+  expect((await call("POST", "/api/projects/pick", {}))?.data.name).toBe("demo");
+  expect((await call("GET", "/api/projects"))?.data.last).toBe(dir);
+});

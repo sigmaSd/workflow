@@ -1,0 +1,380 @@
+// The window's API (docs/design.md, "Server and window"), as web-standard Request → Response handlers.
+// src/api.ts mounts it behind the guard; what it needs from outside (the data folder, the version, the
+// shell's folder picker) is passed in, so tests drive it without Electron or a server.
+//
+// Projects: only folders the user opened are served (the recent list), and nothing runs until the user has
+// trusted that exact workflow.json (its hash): its commands run as the user, like an npm script.
+
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { type Config, ConfigError, fill, ID_RE, loadConfig } from "./config.ts";
+import { logFile, readLock, readRuns, readSettings, writeSettings } from "./runlog.ts";
+import { activeRun, type RunRequest, startRun } from "./runner.ts";
+import { cleanValue, effective } from "./settings.ts";
+import { computeState } from "./state.ts";
+
+export type RoutesOptions = {
+  /** The app's own data folder (recent projects, trusted hashes). */
+  dataDir: string;
+  version: string;
+  /** Asks the user for a folder (Electron's dialog); null when cancelled or without a window. */
+  pickFolder: () => Promise<string | null>;
+  /** How often the live view looks for changes (ms). */
+  pollMs?: number;
+};
+
+type Store = { recent: string[]; trusted: Record<string, string>; last: string | null };
+
+/** How many recent projects are remembered. */
+const RECENT = 12;
+/** Outputs and logs are shown up to this size; the rest is cut (the window says so). */
+export const MAX_TEXT = 512 * 1024;
+
+export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Response | undefined> {
+  const storeFile = join(opts.dataDir, "projects.json");
+  const load = (): Store => {
+    try {
+      const s = JSON.parse(readFileSync(storeFile, "utf8")) as Partial<Store>;
+      return { recent: s.recent ?? [], trusted: s.trusted ?? {}, last: s.last ?? null };
+    } catch {
+      return { recent: [], trusted: {}, last: null }; // first launch
+    }
+  };
+  const save = (s: Store) => {
+    mkdirSync(opts.dataDir, { recursive: true });
+    writeFileSync(storeFile, `${JSON.stringify(s, null, 2)}\n`);
+  };
+
+  /** A project the user opened before, with its workflow.json read now (it may have changed). */
+  const project = (dir: string | null): { config: Config; trusted: boolean } | Response => {
+    if (!dir || !load().recent.includes(dir)) return json({ error: "unknown project" }, 404);
+    try {
+      const config = loadConfig(dir);
+      return { config, trusted: load().trusted[dir] === config.hash };
+    } catch (err) {
+      return configError(err);
+    }
+  };
+
+  const opened = (dir: string): Response => {
+    dir = resolve(dir);
+    let config: Config;
+    try {
+      config = loadConfig(dir);
+    } catch (err) {
+      return configError(err);
+    }
+    const s = load();
+    s.recent = [dir, ...s.recent.filter((d) => d !== dir)].slice(0, RECENT);
+    s.last = dir;
+    save(s);
+    return json({
+      dir,
+      name: config.name,
+      trusted: s.trusted[dir] === config.hash,
+      hash: config.hash,
+      commands: commands(config),
+    });
+  };
+
+  return async (req) => {
+    const url = new URL(req.url);
+    const q = (k: string) => url.searchParams.get(k);
+    const body = req.method === "POST" ? await readBody(req) : {};
+    const route = `${req.method} ${url.pathname}`;
+
+    switch (route) {
+      case "GET /api/hello":
+        return json({ ok: true, version: opts.version });
+
+      case "GET /api/projects": {
+        const s = load();
+        return json({
+          last: s.last,
+          projects: s.recent.map((dir) => {
+            try {
+              const c = loadConfig(dir);
+              return { dir, name: c.name, trusted: s.trusted[dir] === c.hash };
+            } catch (err) {
+              return { dir, name: dir.split("/").pop(), trusted: false, error: (err as Error).message };
+            }
+          }),
+        });
+      }
+      case "POST /api/projects/open":
+        return typeof body.dir === "string" && body.dir
+          ? opened(body.dir)
+          : json({ error: "no folder" }, 400);
+      case "POST /api/projects/pick": {
+        const dir = await opts.pickFolder();
+        return dir ? opened(dir) : json({ cancelled: true });
+      }
+      case "POST /api/projects/trust": {
+        const p = project(str(body.dir));
+        if (p instanceof Response) return p;
+        // trust is for the file the user was shown: if it changed since, they must look again
+        if (body.hash !== p.config.hash)
+          return json({ error: "workflow.json changed: look at it again" }, 409);
+        const s = load();
+        s.trusted[p.config.dir] = p.config.hash;
+        save(s);
+        return json({ ok: true });
+      }
+      case "POST /api/projects/forget": {
+        const s = load();
+        const dir = str(body.dir);
+        s.recent = s.recent.filter((d) => d !== dir);
+        if (dir) delete s.trusted[dir];
+        if (s.last === dir) s.last = s.recent[0] ?? null;
+        save(s);
+        return json({ ok: true });
+      }
+
+      case "GET /api/state": {
+        const p = project(q("project"));
+        return p instanceof Response ? p : json(snapshot(p.config, p.trusted));
+      }
+      case "GET /api/events": {
+        const p = project(q("project"));
+        return p instanceof Response
+          ? p
+          : events(() => project(p.config.dir), req.signal, opts.pollMs ?? 1000);
+      }
+      case "GET /api/item": {
+        const p = project(q("project"));
+        if (p instanceof Response) return p;
+        const id = q("id") ?? "";
+        return ID_RE.test(id) ? json(trail(p.config, id)) : json({ error: "bad id" }, 400);
+      }
+      case "GET /api/file": {
+        const p = project(q("project"));
+        if (p instanceof Response) return p;
+        const id = q("id") ?? "";
+        const step = p.config.steps.find((s) => s.id === q("step"));
+        const out = step?.outputs[Number(q("output"))];
+        if (!ID_RE.test(id) || !out) return json({ error: "unknown output" }, 404);
+        return json(readText(join(p.config.dir, fill(out.file, id))));
+      }
+      case "GET /api/log": {
+        const p = project(q("project"));
+        if (p instanceof Response) return p;
+        const run = q("run") ?? "";
+        const id = q("id");
+        const step = q("step") ?? "";
+        const known = step === "find" || [...p.config.steps, ...p.config.after].some((s) => s.id === step);
+        if (!/^[\w-]+$/.test(run) || !known || (id !== null && !ID_RE.test(id)))
+          return json({ error: "unknown log" }, 404);
+        return json(readText(logFile(p.config.dir, run, id ?? undefined, step)));
+      }
+
+      case "POST /api/run": {
+        const p = project(str(body.dir));
+        if (p instanceof Response) return p;
+        if (!p.trusted) return json({ error: "trust this project's workflow.json first" }, 403);
+        const items = body.items;
+        const ok =
+          items === "new" ||
+          items === "failed" ||
+          items === "unfinished" ||
+          (Array.isArray(items) &&
+            items.length > 0 &&
+            items.every((i) => typeof i === "string" && ID_RE.test(i)));
+        const stepIds = p.config.steps.map((s) => s.id);
+        const from = str(body.from);
+        const only = str(body.only);
+        if (!ok || (from && !stepIds.includes(from)) || (only && !stepIds.includes(only)))
+          return json({ error: "bad run request" }, 400);
+        const h = startRun(p.config, { items: items as RunRequest["items"], from, only, by: "window" });
+        return "busy" in h ? json({ busy: h.busy }, 409) : json({ runId: h.runId });
+      }
+      case "POST /api/stop": {
+        const p = project(str(body.dir));
+        if (p instanceof Response) return p;
+        const mine = activeRun(p.config.dir);
+        if (mine) mine.stop();
+        else {
+          // a run from a terminal or the timer: ask that process to stop (it stops its commands on SIGTERM)
+          const lock = readLock(p.config.dir);
+          if (lock && lock.pid !== process.pid) {
+            try {
+              process.kill(lock.pid, "SIGTERM");
+            } catch {
+              /* gone in between */
+            }
+          }
+        }
+        return json({ ok: true });
+      }
+      case "POST /api/settings": {
+        const p = project(str(body.dir));
+        if (p instanceof Response) return p;
+        const key = str(body.key) ?? "";
+        const value = cleanValue(p.config, key, body.value);
+        if (value === null) return json({ error: "bad setting" }, 400);
+        writeSettings(p.config.dir, { ...readSettings(p.config.dir), [key]: value });
+        return json({ ok: true, settings: effective(p.config, readSettings(p.config.dir)) });
+      }
+    }
+    return undefined;
+  };
+}
+
+/** Everything the window shows for a project. */
+function snapshot(config: Config, trusted: boolean) {
+  return {
+    project: {
+      dir: config.dir,
+      name: config.name,
+      noun: config.item.noun,
+      hasFind: config.find !== null,
+      steps: config.steps.map(({ id, label, hint, outputs }) => ({
+        id,
+        label,
+        hint,
+        outputs: outputs.map((o) => o.label),
+      })),
+      after: config.after.map(({ id, label, hint, optional }) => ({ id, label, hint, optional })),
+      settings: config.settings,
+      trusted,
+      hash: config.hash,
+      commands: trusted ? null : commands(config),
+    },
+    settings: effective(config, readSettings(config.dir)),
+    state: computeState(config),
+  };
+}
+
+/** What the trust prompt lists: every command the project would run. */
+function commands(config: Config) {
+  return [
+    ...(config.find ? [{ step: "find", run: config.find.run }] : []),
+    ...config.steps.map((s) => ({ step: s.id, run: s.run })),
+    ...config.after.map((s) => ({ step: s.id, run: s.run })),
+  ];
+}
+
+/** One item's trail: each step's status, its recent attempts (newest first) and its outputs. */
+function trail(config: Config, id: string) {
+  const state = computeState(config).items.find((i) => i.id === id) ?? null;
+  const runs = readRuns(config.dir);
+  return {
+    id,
+    title: state?.title ?? "",
+    status: state?.status ?? "todo",
+    steps: config.steps.map((step) => {
+      const attempts: { runId: string; event: string; t: number; ms: number | null; error: string | null }[] =
+        [];
+      for (const run of runs)
+        for (const e of [...run.events].reverse())
+          if (e.item === id && e.step === step.id && e.event !== "start" && attempts.length < 10)
+            attempts.push({
+              runId: run.info.runId,
+              event: e.event,
+              t: e.t,
+              ms: e.ms ?? null,
+              error: e.error ?? null,
+            });
+      return {
+        id: step.id,
+        state: state?.steps[step.id] ?? null,
+        attempts,
+        outputs: step.outputs.map((o, i) => {
+          const file = join(config.dir, fill(o.file, id));
+          const st = existsSync(file) ? statSync(file) : null;
+          return {
+            index: i,
+            label: o.label,
+            file: fill(o.file, id),
+            size: st?.size ?? null,
+            mtime: st?.mtimeMs ?? null,
+          };
+        }),
+      };
+    }),
+  };
+}
+
+/** Server-Sent Events: the whole snapshot whenever it changed, checked every pollMs while the window listens. */
+type Loaded = { config: Config; trusted: boolean } | Response;
+
+function events(reload: () => Loaded, signal: AbortSignal, pollMs: number): Response {
+  const encoder = new TextEncoder();
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      let last = "";
+      const tick = () => {
+        const p = reload();
+        const data =
+          p instanceof Response
+            ? JSON.stringify({ error: "project unavailable" })
+            : JSON.stringify(snapshot(p.config, p.trusted));
+        if (data === last) return;
+        last = data;
+        try {
+          controller.enqueue(encoder.encode(`event: state\ndata: ${data}\n\n`));
+        } catch {
+          clearInterval(timer); // the window went away
+        }
+      };
+      tick();
+      timer = setInterval(tick, pollMs);
+      signal.addEventListener("abort", () => {
+        clearInterval(timer);
+        try {
+          controller.close();
+        } catch {
+          /* already closed */
+        }
+      });
+    },
+    cancel() {
+      clearInterval(timer);
+    },
+  });
+  return new Response(stream, {
+    headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" },
+  });
+}
+
+function readText(file: string): {
+  text: string | null;
+  size: number | null;
+  truncated: boolean;
+  mtime: number | null;
+} {
+  try {
+    const st = statSync(file);
+    const buf = readFileSync(file);
+    const cut = buf.length > MAX_TEXT;
+    return {
+      text: buf.subarray(0, MAX_TEXT).toString("utf8"),
+      size: st.size,
+      truncated: cut,
+      mtime: st.mtimeMs,
+    };
+  } catch {
+    return { text: null, size: null, truncated: false, mtime: null }; // not written (yet)
+  }
+}
+
+function configError(err: unknown): Response {
+  if (err instanceof ConfigError)
+    return json({ error: "workflow.json has problems", problems: err.problems }, 422);
+  return json({ error: (err as Error).message }, 500);
+}
+
+async function readBody(req: Request): Promise<Record<string, unknown>> {
+  try {
+    const v = (await req.json()) as unknown;
+    return typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {};
+  } catch {
+    return {}; // empty or not JSON: the route says what was missing
+  }
+}
+
+const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
+
+function json(data: unknown, status = 200): Response {
+  return Response.json(data, { status, headers: { "cache-control": "no-store" } });
+}

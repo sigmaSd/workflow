@@ -1,0 +1,890 @@
+// The window: a project's pipeline as a live diagram (counts per step), its items with a dot per step, and one
+// item's trail (each step's status, attempts, log and outputs), plus the actions (find new, run, retry, stop)
+// and the settings shown on the boxes. Data comes from the server's API (src/routes.ts); live updates arrive
+// as Server-Sent Events, and every part is redrawn from the latest snapshot.
+
+import { S } from "./strings.ts";
+
+type Status = "done" | "stale" | "running" | "waiting" | "failed" | "todo";
+type StepState = {
+  status: Status;
+  at: number | null;
+  ms: number | null;
+  error: string | null;
+  runId: string | null;
+};
+type Item = {
+  id: string;
+  title: string;
+  status: Status;
+  at: string | null;
+  steps: Record<string, StepState>;
+  touched: number;
+};
+type Setting =
+  | {
+      id: string;
+      label: string;
+      step: string | null;
+      kind: "choice";
+      choices: { label: string }[];
+      default: string;
+    }
+  | {
+      id: string;
+      label: string;
+      step: string | null;
+      kind: "number";
+      min: number;
+      max: number;
+      default: number;
+    }
+  | { id: string; label: string; step: string | null; kind: "toggle"; default: boolean }
+  | { id: string; label: string; step: string | null; kind: "text"; default: string };
+type Snapshot = {
+  project: {
+    dir: string;
+    name: string;
+    noun: [string, string];
+    hasFind: boolean;
+    steps: { id: string; label: string; hint: string; outputs: string[] }[];
+    after: { id: string; label: string; hint: string; optional: boolean }[];
+    settings: Setting[];
+    trusted: boolean;
+    hash: string;
+    commands: { step: string; run: string }[] | null;
+  };
+  settings: {
+    values: Record<string, string | number | boolean>;
+    concurrency: number;
+    after: Record<string, boolean>;
+  };
+  state: {
+    items: Item[];
+    counts: Record<string, Record<Status, number>>;
+    after: Record<string, StepState>;
+    find: StepState;
+    run: {
+      runId: string;
+      by: string;
+      started: number;
+      total: number;
+      finished: number;
+      running: { item: string | null; step: string }[];
+    } | null;
+  };
+};
+type Trail = {
+  id: string;
+  title: string;
+  status: Status;
+  steps: {
+    id: string;
+    state: StepState | null;
+    attempts: { runId: string; event: string; t: number; ms: number | null; error: string | null }[];
+    outputs: { index: number; label: string; file: string; size: number | null; mtime: number | null }[];
+  }[];
+};
+type TextReply = { text: string | null; size: number | null; truncated: boolean };
+
+const ORDER: Status[] = ["failed", "waiting", "running", "stale", "todo", "done"];
+
+let snap: Snapshot | null = null;
+let source: EventSource | null = null;
+let filter: { status: string; step: string | null } = { status: "all", step: null };
+let search = "";
+const selected = new Set<string>();
+let openItem: string | null = null;
+let openItemTouched = -1;
+/** Which output/log viewers are open in the item panel, so a live redraw keeps them open. */
+const openViews = new Map<string, TextReply>();
+
+// ---------------------------------------------------------------------------------------------- helpers
+
+type Attrs = Record<string, string | number | boolean | null | undefined | ((e: Event) => void)>;
+type Child = Node | string | null | undefined | false;
+
+/** Builds an element; text always goes in as text (never HTML), so file contents can't inject anything. */
+function h(tag: string, attrs: Attrs = {}, ...children: (Child | Child[])[]): HTMLElement {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === null || v === undefined || v === false) continue;
+    if (typeof v === "function") el.addEventListener(k.replace(/^on/, ""), v);
+    else if (v === true) el.setAttribute(k, "");
+    else el.setAttribute(k, String(v));
+  }
+  for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) el.append(c);
+  return el;
+}
+
+/** Replaces an element's children; lists are flattened and empty slots (null, false) dropped. */
+function put(el: Element, ...children: (Child | Child[])[]): void {
+  el.replaceChildren(
+    ...children.flat().filter((c): c is Node | string => c !== null && c !== undefined && c !== false),
+  );
+}
+
+async function api<T>(path: string, body?: unknown): Promise<T> {
+  const res = await fetch(
+    path,
+    body === undefined
+      ? {}
+      : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+  );
+  const data = (await res.json()) as T & { error?: string; problems?: string[] };
+  if (!res.ok && res.status !== 409) throw Object.assign(new Error(data.error ?? res.statusText), { data });
+  return data;
+}
+
+const $ = (id: string) => document.getElementById(id)!;
+const q = (dir: string) => `project=${encodeURIComponent(dir)}`;
+const noun = (n: number) => (snap ? snap.project.noun[n === 1 ? 0 : 1] : "");
+const pill = (status: Status, extra = "") =>
+  h("span", { class: `pill s-${status} ${extra}`, title: S.statusHelp[status] }, S.status[status]);
+
+function toast(message: string): void {
+  const t = h("div", { class: "toast", role: "status" }, message);
+  document.body.append(t);
+  setTimeout(() => t.remove(), 5000);
+}
+
+function fail(err: unknown): void {
+  const e = err as Error & { data?: { problems?: string[] } };
+  toast([e.message, ...(e.data?.problems ?? [])].join("\n"));
+}
+
+// ---------------------------------------------------------------------------------------------- start
+
+export async function startWorkflow(): Promise<void> {
+  put(
+    $("app"),
+    h("section", { id: "trust", class: "card trust", hidden: true }),
+    h("section", { id: "diagram", class: "diagram" }),
+    h("section", { id: "runbar", class: "runbar", hidden: true }),
+    h(
+      "div",
+      { class: "split" },
+      h("section", { id: "items", class: "items" }),
+      h("aside", { id: "detail", class: "detail", hidden: true }),
+    ),
+  );
+  renderBar();
+  document.addEventListener("click", (e) => {
+    if (!(e.target as Element).closest(".menu, [data-menu]")) closeMenus();
+  });
+  const { last } = await api<{ last: string | null }>("/api/projects");
+  if (last) await open(last);
+  else renderEmpty();
+}
+
+async function open(dir: string): Promise<void> {
+  source?.close();
+  snap = null;
+  openItem = null;
+  selected.clear();
+  openViews.clear();
+  filter = { status: "all", step: null };
+  try {
+    const r = await api<{ dir: string; error?: string }>("/api/projects/open", { dir });
+    dir = r.dir;
+  } catch (err) {
+    renderEmpty(err);
+    return;
+  }
+  source = new EventSource(`/api/events?${q(dir)}`);
+  source.addEventListener("state", (e) => {
+    const next = JSON.parse((e as MessageEvent<string>).data) as Snapshot | { error: string };
+    if ("error" in next) return renderEmpty(new Error(next.error));
+    snap = next;
+    render();
+  });
+}
+
+function renderEmpty(err?: unknown): void {
+  snap = null;
+  renderBar();
+  const e = err as (Error & { data?: { problems?: string[] } }) | undefined;
+  $("trust").hidden = true;
+  $("runbar").hidden = true;
+  $("detail").hidden = true;
+  put(
+    $("diagram"),
+    h(
+      "div",
+      { class: "card empty" },
+      e ? h("p", {}, e.data?.problems ? S.configProblems : e.message) : h("p", {}, S.noProject),
+      e?.data?.problems
+        ? h(
+            "ul",
+            {},
+            e.data.problems.map((p) => h("li", {}, h("code", {}, p))),
+          )
+        : null,
+      h("button", { class: "primary", onclick: pick }, S.openProject),
+    ),
+  );
+  put($("items"));
+}
+
+async function pick(): Promise<void> {
+  try {
+    const r = await api<{ dir?: string; cancelled?: boolean }>("/api/projects/pick", {});
+    if (r.dir) await open(r.dir);
+  } catch (err) {
+    renderEmpty(err);
+  }
+}
+
+function render(): void {
+  renderBar();
+  renderTrust();
+  renderDiagram();
+  renderRunbar();
+  renderItems();
+  void renderDetail();
+}
+
+// ---------------------------------------------------------------------------------------------- top bar
+
+function closeMenus(): void {
+  for (const m of document.querySelectorAll(".menu")) m.remove();
+}
+
+function menu(anchor: HTMLElement, entries: ([string, () => void] | null)[]): void {
+  closeMenus();
+  const r = anchor.getBoundingClientRect();
+  const m = h(
+    "div",
+    { class: "menu", role: "menu", style: `top:${r.bottom + 4}px;left:${Math.max(8, r.left)}px` },
+    entries.map((e) =>
+      e ? h("button", { role: "menuitem", onclick: () => (closeMenus(), e[1]()) }, e[0]) : h("hr", {}),
+    ),
+  );
+  document.body.append(m);
+}
+
+function renderBar(): void {
+  const bar = $("bar-actions");
+  const p = snap?.project;
+  const run = snap?.state.run;
+  const canRun = !!p?.trusted && !run;
+  put(
+    bar,
+    h(
+      "button",
+      {
+        class: "project",
+        "data-menu": true,
+        onclick: async (e: Event) => {
+          const anchor = e.currentTarget as HTMLElement;
+          const { projects } = await api<{ projects: { dir: string; name: string }[] }>("/api/projects");
+          menu(anchor, [
+            ...projects.map((x): [string, () => void] => [`${x.name}  —  ${x.dir}`, () => void open(x.dir)]),
+            null,
+            [S.openProject, () => void pick()],
+          ]);
+        },
+      },
+      p ? p.name : S.openProject,
+      " ▾",
+    ),
+    p?.hasFind ? h("button", { disabled: !canRun, onclick: () => void runItems("new") }, S.findNew) : null,
+    p
+      ? h(
+          "button",
+          {
+            "data-menu": true,
+            disabled: !canRun,
+            onclick: (e: Event) =>
+              menu(e.currentTarget as HTMLElement, [
+                [S.runFailed, () => void runItems("failed")],
+                [S.runUnfinished, () => void runItems("unfinished")],
+                selected.size ? [S.runSelected(selected.size), () => void runItems([...selected])] : null,
+              ]),
+          },
+          S.run,
+          " ▾",
+        )
+      : null,
+    run ? h("button", { class: "danger", onclick: stop }, S.stop) : null,
+  );
+}
+
+async function runItems(
+  items: string[] | "new" | "failed" | "unfinished",
+  from?: string,
+  only?: string,
+): Promise<void> {
+  if (!snap) return;
+  try {
+    const r = await api<{ runId?: string; busy?: unknown }>("/api/run", {
+      dir: snap.project.dir,
+      items,
+      from,
+      only,
+    });
+    if (r.busy) toast(S.busy);
+  } catch (err) {
+    fail(err);
+  }
+}
+
+async function stop(): Promise<void> {
+  if (snap) await api("/api/stop", { dir: snap.project.dir }).catch(fail);
+}
+
+// ---------------------------------------------------------------------------------------------- trust
+
+function renderTrust(): void {
+  const el = $("trust");
+  const p = snap!.project;
+  el.hidden = p.trusted;
+  if (p.trusted) return;
+  put(
+    el,
+    h("h2", {}, S.trustTitle),
+    h("p", {}, S.trustText),
+    h(
+      "table",
+      { class: "commands" },
+      (p.commands ?? []).map((c) => h("tr", {}, h("th", {}, c.step), h("td", {}, h("code", {}, c.run)))),
+    ),
+    h(
+      "button",
+      {
+        class: "primary",
+        onclick: async () => {
+          await api("/api/projects/trust", { dir: p.dir, hash: p.hash }).catch(fail);
+        },
+      },
+      S.trust,
+    ),
+  );
+}
+
+// ---------------------------------------------------------------------------------------------- diagram
+
+function settingControl(s: Setting): HTMLElement {
+  const p = snap!.project;
+  const value = snap!.settings.values[s.id];
+  const save = (v: unknown) => api("/api/settings", { dir: p.dir, key: s.id, value: v }).catch(fail);
+  let input: HTMLElement;
+  if (s.kind === "choice")
+    input = h(
+      "select",
+      { onchange: (e: Event) => save((e.target as HTMLSelectElement).value) },
+      s.choices.map((c) => h("option", { value: c.label, selected: c.label === value }, c.label)),
+    );
+  else if (s.kind === "toggle")
+    input = h("input", {
+      type: "checkbox",
+      checked: value === true,
+      onchange: (e: Event) => save((e.target as HTMLInputElement).checked),
+    });
+  else if (s.kind === "number")
+    input = h("input", {
+      type: "number",
+      min: s.min,
+      max: s.max,
+      value: String(value),
+      onchange: (e: Event) => save(Number((e.target as HTMLInputElement).value)),
+    });
+  else
+    input = h("input", {
+      type: "text",
+      value: String(value ?? ""),
+      onchange: (e: Event) => save((e.target as HTMLInputElement).value),
+    });
+  return h("label", { class: "setting" }, h("span", {}, s.label), input);
+}
+
+function chips(step: string): HTMLElement {
+  const counts = snap!.state.counts[step];
+  return h(
+    "div",
+    { class: "counts" },
+    ORDER.filter((st) => counts[st] > 0).map((st) =>
+      h(
+        "button",
+        {
+          class: `chip s-${st} ${filter.status === st && filter.step === step ? "on" : ""}`,
+          title: S.statusHelp[st],
+          onclick: () => {
+            filter =
+              filter.status === st && filter.step === step
+                ? { status: "all", step: null }
+                : { status: st, step };
+            renderDiagram();
+            renderItems();
+          },
+        },
+        h("b", {}, String(counts[st])),
+        " ",
+        S.status[st],
+      ),
+    ),
+  );
+}
+
+function renderDiagram(): void {
+  const { project: p, state, settings } = snap!;
+  const free = p.settings.filter((s) => !s.step);
+  const boxes: HTMLElement[] = [];
+  if (p.hasFind)
+    boxes.push(
+      h(
+        "div",
+        { class: "box find" },
+        h(
+          "div",
+          { class: "box-head" },
+          h("b", {}, S.find),
+          state.find.status !== "todo" ? pill(state.find.status) : null,
+        ),
+        state.find.at ? h("div", { class: "hint" }, S.ago(Date.now() - state.find.at)) : null,
+        free.map(settingControl),
+      ),
+      h("div", { class: "arrow", "aria-hidden": "true" }, "→"),
+    );
+  p.steps.forEach((s, i) => {
+    boxes.push(
+      h(
+        "div",
+        { class: "box" },
+        h("div", { class: "box-head" }, h("b", {}, s.label)),
+        s.hint ? h("div", { class: "hint" }, s.hint) : null,
+        chips(s.id),
+        p.settings.filter((x) => x.step === s.id).map(settingControl),
+      ),
+    );
+    if (i < p.steps.length - 1) boxes.push(h("div", { class: "arrow", "aria-hidden": "true" }, "→"));
+  });
+  const after = p.after.map((a) => {
+    const st = state.after[a.id];
+    return h(
+      "div",
+      { class: `box after ${settings.after[a.id] ? "" : "off"}` },
+      h("div", { class: "box-head" }, h("b", {}, a.label), st.status !== "todo" ? pill(st.status) : null),
+      a.hint ? h("div", { class: "hint" }, a.hint) : null,
+      st.at ? h("div", { class: "hint" }, S.ago(Date.now() - st.at)) : null,
+      st.status === "failed" && st.error ? h("pre", { class: "error small" }, st.error) : null,
+      st.runId
+        ? h("button", { class: "link", onclick: () => void showLog(st.runId!, null, a.id) }, S.log)
+        : null,
+      a.optional
+        ? h(
+            "label",
+            { class: "setting" },
+            h("span", {}, settings.after[a.id] ? S.on : S.off),
+            h("input", {
+              type: "checkbox",
+              checked: settings.after[a.id],
+              onchange: (e: Event) =>
+                api("/api/settings", {
+                  dir: p.dir,
+                  key: `after.${a.id}`,
+                  value: (e.target as HTMLInputElement).checked,
+                }).catch(fail),
+            }),
+          )
+        : null,
+    );
+  });
+  put(
+    $("diagram"),
+    h(
+      "div",
+      { class: "diagram-head" },
+      h("h1", {}, p.name),
+      h(
+        "label",
+        { class: "setting inline" },
+        h("input", {
+          type: "number",
+          min: 1,
+          max: 16,
+          value: String(settings.concurrency),
+          onchange: (e: Event) =>
+            api("/api/settings", {
+              dir: p.dir,
+              key: "concurrency",
+              value: Number((e.target as HTMLInputElement).value),
+            }).catch(fail),
+        }),
+        h("span", {}, `${noun(2)} ${S.atATime}`),
+      ),
+    ),
+    h("div", { class: "flow" }, boxes),
+    after.length
+      ? h("div", { class: "flow then" }, h("span", { class: "then-label" }, S.thenLabel), after)
+      : null,
+  );
+}
+
+// ---------------------------------------------------------------------------------------------- run bar
+
+function renderRunbar(): void {
+  const el = $("runbar");
+  const run = snap!.state.run;
+  el.hidden = !run;
+  if (!run) return;
+  const label = (r: { item: string | null; step: string }) => {
+    const step =
+      [...snap!.project.steps, ...snap!.project.after].find((s) => s.id === r.step)?.label ?? r.step;
+    return r.item ? `${r.item} · ${step}` : step;
+  };
+  const pct = run.total ? Math.round((100 * run.finished) / run.total) : 0;
+  put(
+    el,
+    h(
+      "div",
+      { class: "runbar-head" },
+      h("b", {}, S.runningNow),
+      h("span", { class: "muted" }, ` ${S.by[run.by] ?? ""} · ${S.ago(Date.now() - run.started)}`),
+      h("span", { class: "grow" }),
+      run.total
+        ? h("span", {}, S.progress(run.finished, run.total, noun(run.total)))
+        : h("span", {}, S.findingItems),
+    ),
+    h("div", { class: "progress" }, h("div", { style: `width:${pct}%` })),
+    h(
+      "div",
+      { class: "now" },
+      run.running.map((r) =>
+        h("button", { class: "chip s-running", onclick: () => r.item && select(r.item) }, label(r)),
+      ),
+    ),
+  );
+}
+
+// ---------------------------------------------------------------------------------------------- items
+
+function shown(): Item[] {
+  const { items } = snap!.state;
+  const words = search.trim().toLowerCase();
+  return items.filter((i) => {
+    if (words && !`${i.id} ${i.title}`.toLowerCase().includes(words)) return false;
+    if (filter.status === "all") return true;
+    if (filter.step) return i.steps[filter.step]?.status === filter.status;
+    if (filter.status === "unfinished") return i.status !== "done";
+    return i.status === filter.status;
+  });
+}
+
+function renderItems(): void {
+  const el = $("items");
+  const p = snap!.project;
+  const list = shown();
+  // the search field keeps its focus and caret across live redraws: built once, then reused
+  let field = el.querySelector<HTMLInputElement>("input[type=search]");
+  if (!field) {
+    field = h("input", {
+      type: "search",
+      placeholder: S.search,
+      oninput: (e: Event) => {
+        search = (e.target as HTMLInputElement).value;
+        renderItems();
+      },
+    }) as HTMLInputElement;
+  }
+  const head = h(
+    "div",
+    { class: "items-head" },
+    h(
+      "div",
+      { class: "filters" },
+      Object.entries(S.filters).map(([k, label]) =>
+        h(
+          "button",
+          {
+            class: `filter ${filter.status === k && !filter.step ? "on" : ""}`,
+            onclick: () => {
+              filter = { status: k, step: null };
+              renderDiagram();
+              renderItems();
+            },
+          },
+          label,
+        ),
+      ),
+      filter.step
+        ? h(
+            "button",
+            {
+              class: "filter on",
+              onclick: () => ((filter = { status: "all", step: null }), renderDiagram(), renderItems()),
+            },
+            `${p.steps.find((s) => s.id === filter.step)?.label}: ${S.status[filter.status]} ✕`,
+          )
+        : null,
+    ),
+    field,
+  );
+  const rows = list.slice(0, 500).map((i) =>
+    h(
+      "div",
+      {
+        class: `row ${openItem === i.id ? "open" : ""}`,
+        onclick: (e: Event) => {
+          if ((e.target as Element).closest("input")) return;
+          select(i.id);
+        },
+      },
+      h("input", {
+        type: "checkbox",
+        checked: selected.has(i.id),
+        "aria-label": i.id,
+        onchange: (e: Event) => {
+          if ((e.target as HTMLInputElement).checked) selected.add(i.id);
+          else selected.delete(i.id);
+          renderBar();
+        },
+      }),
+      h(
+        "span",
+        { class: "dots" },
+        p.steps.map((s) =>
+          h("span", {
+            class: `dot s-${i.steps[s.id].status}`,
+            title: `${s.label}: ${S.status[i.steps[s.id].status]}`,
+          }),
+        ),
+      ),
+      h(
+        "span",
+        { class: "name" },
+        h("span", { class: "title", dir: "auto" }, i.title || i.id),
+        i.title ? h("span", { class: "id" }, i.id) : null,
+      ),
+      h(
+        "span",
+        { class: "where" },
+        i.status === "done"
+          ? pill("done")
+          : [pill(i.status), " ", p.steps.find((s) => s.id === i.at)?.label ?? ""],
+      ),
+      h("span", { class: "when muted" }, i.touched ? S.ago(Date.now() - i.touched) : ""),
+    ),
+  );
+  put(
+    el,
+    head,
+    h(
+      "div",
+      { class: "list-head muted" },
+      `${list.length} ${noun(list.length)}`,
+      list.length
+        ? h(
+            "button",
+            {
+              class: "link",
+              onclick: () => {
+                for (const i of list) selected.add(i.id);
+                renderItems();
+                renderBar();
+              },
+            },
+            S.selectAll,
+          )
+        : null,
+    ),
+    h("div", { class: "list" }, rows.length ? rows : h("p", { class: "muted" }, S.none)),
+  );
+}
+
+function select(id: string): void {
+  openItem = openItem === id ? null : id;
+  openItemTouched = -1;
+  openViews.clear();
+  renderItems();
+  void renderDetail();
+}
+
+// ---------------------------------------------------------------------------------------------- item panel
+
+async function renderDetail(): Promise<void> {
+  const el = $("detail");
+  if (!openItem || !snap) {
+    el.hidden = true;
+    return;
+  }
+  const item = snap.state.items.find((i) => i.id === openItem);
+  // the trail is fetched again only when the item changed (or it was just opened)
+  const touched = item
+    ? item.touched + Object.values(item.steps).filter((s) => s.status === "running").length
+    : 0;
+  if (touched === openItemTouched && !el.hidden) return;
+  openItemTouched = touched;
+  const p = snap.project;
+  const trail = await api<Trail>(`/api/item?${q(p.dir)}&id=${encodeURIComponent(openItem)}`).catch(
+    () => null,
+  );
+  if (!trail || trail.id !== openItem) return;
+  el.hidden = false;
+  put(
+    el,
+    h(
+      "div",
+      { class: "detail-head" },
+      h(
+        "div",
+        {},
+        h("h2", { dir: "auto" }, trail.title || trail.id),
+        h("div", { class: "id" }, trail.id, " ", pill(trail.status)),
+      ),
+      h("button", { class: "link", onclick: () => select(openItem!) }, S.close),
+    ),
+    trail.steps.map((s) => {
+      const step = p.steps.find((x) => x.id === s.id)!;
+      const st = s.state;
+      return h(
+        "div",
+        { class: "step" },
+        h(
+          "div",
+          { class: "step-head" },
+          h("b", {}, step.label),
+          st ? pill(st.status) : null,
+          h(
+            "span",
+            { class: "muted" },
+            st?.at ? S.ago(Date.now() - st.at) : "",
+            st?.ms ? ` · ${S.took(st.ms)}` : "",
+          ),
+          h("span", { class: "grow" }),
+          h(
+            "button",
+            {
+              class: "small",
+              disabled: !p.trusted || !!snap!.state.run,
+              onclick: () => void runItems([trail.id], s.id),
+            },
+            S.runFromHere,
+          ),
+          h(
+            "button",
+            {
+              class: "small",
+              disabled: !p.trusted || !!snap!.state.run,
+              onclick: () => void runItems([trail.id], undefined, s.id),
+            },
+            S.runOnly,
+          ),
+        ),
+        st?.error && st.status !== "done" ? h("pre", { class: "error", dir: "auto" }, st.error) : null,
+        s.outputs.map((o) => {
+          const key = `out:${s.id}:${o.index}`;
+          return h(
+            "div",
+            { class: "output" },
+            h(
+              "button",
+              {
+                class: "link",
+                disabled: o.size === null,
+                onclick: () =>
+                  void toggleView(
+                    key,
+                    `/api/file?${q(p.dir)}&id=${encodeURIComponent(trail.id)}&step=${s.id}&output=${o.index}`,
+                  ),
+              },
+              `${S.outputs}: ${o.label}`,
+            ),
+            h(
+              "span",
+              { class: "muted" },
+              o.size === null ? ` ${S.notWritten}` : ` ${o.file} · ${kb(o.size)}`,
+            ),
+            viewer(key, o.file),
+          );
+        }),
+        s.attempts.length
+          ? h(
+              "details",
+              { class: "attempts" },
+              h("summary", {}, `${S.attempts} (${s.attempts.length})`),
+              s.attempts.map((a) => {
+                const key = `log:${a.runId}:${s.id}`;
+                return h(
+                  "div",
+                  { class: "attempt" },
+                  pill(a.event === "skipped" ? "todo" : (a.event as Status)),
+                  h(
+                    "span",
+                    { class: "muted" },
+                    ` ${new Date(a.t).toLocaleString()}${a.ms ? ` · ${S.took(a.ms)}` : ""} `,
+                  ),
+                  h(
+                    "button",
+                    {
+                      class: "link",
+                      onclick: () =>
+                        void toggleView(
+                          key,
+                          `/api/log?${q(p.dir)}&run=${a.runId}&id=${encodeURIComponent(trail.id)}&step=${s.id}`,
+                        ),
+                    },
+                    S.log,
+                  ),
+                  viewer(key, "log"),
+                );
+              }),
+            )
+          : null,
+      );
+    }),
+  );
+}
+
+function kb(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : `${Math.round(bytes / 1024)} KB`;
+}
+
+/** An open output or log, pretty-printed when it is JSON. */
+function viewer(key: string, name: string): HTMLElement | null {
+  const v = openViews.get(key);
+  if (!v) return null;
+  let text = v.text ?? "";
+  if (name.endsWith(".json")) {
+    try {
+      text = JSON.stringify(JSON.parse(text), null, 2);
+    } catch {
+      /* several JSON lines, or cut short: show as it is */
+    }
+  }
+  return h(
+    "div",
+    { class: "viewer" },
+    v.truncated ? h("p", { class: "muted" }, S.truncated(512)) : null,
+    h("pre", { dir: "auto" }, text),
+  );
+}
+
+async function toggleView(key: string, url: string): Promise<void> {
+  if (openViews.has(key)) openViews.delete(key);
+  else
+    openViews.set(key, await api<TextReply>(url).catch(() => ({ text: null, size: null, truncated: false })));
+  openItemTouched = -1;
+  await renderDetail();
+}
+
+async function showLog(runId: string, item: string | null, step: string): Promise<void> {
+  if (!snap) return;
+  const r = await api<TextReply>(
+    `/api/log?${q(snap.project.dir)}&run=${runId}${item ? `&id=${item}` : ""}&step=${step}`,
+  ).catch(() => null);
+  const dialog = h(
+    "dialog",
+    { class: "log-dialog" },
+    h(
+      "div",
+      { class: "detail-head" },
+      h("b", {}, `${step} · ${runId}`),
+      h("button", { class: "link", onclick: () => dialog.remove() }, S.close),
+    ),
+    h("pre", {}, r?.text ?? ""),
+  ) as HTMLDialogElement;
+  document.body.append(dialog);
+  dialog.showModal();
+  dialog.addEventListener("close", () => dialog.remove());
+}

@@ -1,0 +1,168 @@
+// The core on a small throwaway project (a scratch folder per test): workflow.json checking, finding items,
+// a run through find → steps → after steps, the statuses that come out, stale steps, the lock, Stop, settings.
+
+import "./_env.ts";
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "vite-plus/test";
+import { ConfigError, listIds, loadConfig } from "../src/config.ts";
+import { readRuns, writeSettings } from "../src/runlog.ts";
+import { startRun, type RunHandle } from "../src/runner.ts";
+import { computeState } from "../src/state.ts";
+
+const root = new URL(
+  `../node_modules/.cache/workflow-tests/projects-${process.env.VITEST_POOL_ID ?? 0}/`,
+  import.meta.url,
+).pathname;
+let n = 0;
+
+/** A fresh project folder with this workflow.json (an object is written as JSON). */
+function project(config: unknown = sample()): string {
+  const dir = join(root, `p${++n}`);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "workflow.json"), typeof config === "string" ? config : JSON.stringify(config));
+  return dir;
+}
+
+function sample() {
+  return {
+    name: "sample",
+    item: { noun: ["thing", "things"], title: { file: "out/{id}/meta.json", field: "title" } },
+    items: ["out/{id}/a.txt"],
+    // "bad" fails at b, "wait" is not ready at b, "slow" takes a while at b
+    find: { run: "printf 'one\\tFirst one\\ntwo\\nbad\\nwait\\n'; echo 'not an id!'" },
+    steps: [
+      {
+        id: "a",
+        label: "A",
+        run: `mkdir -p out/{id} && echo '{"title":"T {id}"}' > out/{id}/meta.json && echo a > out/{id}/a.txt`,
+        done: "out/{id}/a.txt",
+        outputs: [{ label: "A", file: "out/{id}/a.txt" }],
+      },
+      {
+        id: "b",
+        label: "B",
+        run: `case {id} in bad) echo 'step b broke'; exit 3;; wait) exit 75;; slow) sleep 30;; esac; echo "$GREETING" > out/{id}/b.txt`,
+        done: "out/{id}/b.txt",
+      },
+    ],
+    after: [
+      { id: "build", label: "Build", run: "touch built" },
+      { id: "publish", label: "Publish", run: "touch published", optional: true },
+    ],
+    settings: [
+      {
+        id: "greeting",
+        label: "Greeting",
+        step: "b",
+        choices: [
+          { label: "Hello", env: { GREETING: "hello" } },
+          { label: "Salam", env: { GREETING: "salam" } },
+        ],
+      },
+    ],
+  };
+}
+
+async function finish(h: ReturnType<typeof startRun>): Promise<RunHandle> {
+  if ("busy" in h) throw new Error("busy");
+  await h.finished;
+  return h;
+}
+
+test("config: a valid workflow.json loads with defaults", () => {
+  const c = loadConfig(project());
+  expect(c.name).toBe("sample");
+  expect(c.steps.map((s) => s.id)).toEqual(["a", "b"]);
+  expect(c.after.find((a) => a.id === "publish")?.optional).toBe(true);
+  expect(c.settings[0]).toMatchObject({ kind: "choice", default: "Hello" });
+  expect(c.hash).toMatch(/^[0-9a-f]{64}$/);
+});
+
+test("config: comments are allowed, and every problem is listed at once", () => {
+  const dir = project(`{
+    // a comment
+    "name": "x", "items": ["../outside/{id}"],
+    "steps": [{ "id": "A", "run": "echo" }, { "id": "b", "run": "echo {id}", "done": "/etc/{id}" }]
+  }`);
+  let err: unknown;
+  try {
+    loadConfig(dir);
+  } catch (e) {
+    err = e;
+  }
+  expect(err).toBeInstanceOf(ConfigError);
+  const problems = (err as ConfigError).problems.join("\n");
+  expect(problems).toContain("items[0]");
+  expect(problems).toContain(`steps[0]: "id"`);
+  expect(problems).toContain("steps[1].done");
+});
+
+test("config: listIds finds items by their path template", () => {
+  const dir = project();
+  for (const id of ["x1", "x2"]) {
+    mkdirSync(join(dir, "out", id), { recursive: true });
+    writeFileSync(join(dir, "out", id, "a.txt"), "");
+  }
+  mkdirSync(join(dir, "out", "empty"), { recursive: true }); // no a.txt: not an item
+  expect(listIds(dir, "out/{id}/a.txt").sort()).toEqual(["x1", "x2"]);
+  expect(listIds(dir, "missing/{id}.json")).toEqual([]);
+});
+
+test("run: new items go through find, the steps and the after steps", async () => {
+  const dir = project();
+  const config = loadConfig(dir);
+  await finish(startRun(config, { items: "new", by: "terminal" }));
+
+  const state = computeState(config);
+  const by = Object.fromEntries(state.items.map((i) => [i.id, i]));
+  expect(Object.keys(by).sort()).toEqual(["bad", "one", "two", "wait"]);
+  expect(by.one.status).toBe("done");
+  expect(by.one.title).toBe("T one"); // from out/one/meta.json, written by step a
+  expect(by.bad.status).toBe("failed");
+  expect(by.bad.at).toBe("b");
+  expect(by.bad.steps.b.error).toContain("step b broke");
+  expect(by.wait.status).toBe("waiting");
+  expect(state.counts.b).toMatchObject({ done: 2, failed: 1, waiting: 1 });
+  expect(readFileSync(join(dir, "out/one/b.txt"), "utf8").trim()).toBe("hello"); // the setting's default
+  expect(existsSync(join(dir, "built"))).toBe(true);
+  expect(existsSync(join(dir, "published"))).toBe(true);
+  expect(state.after.build.status).toBe("done");
+  expect(state.run).toBeNull(); // over, lock released
+});
+
+test("run: a step done again makes the next one stale; failed items can be rerun with other settings", async () => {
+  const dir = project();
+  const config = loadConfig(dir);
+  await finish(startRun(config, { items: ["one"], by: "terminal" }));
+  const later = new Date(Date.now() + 5000);
+  utimesSync(join(dir, "out/one/a.txt"), later, later);
+  expect(computeState(config).items[0].steps.b.status).toBe("stale");
+
+  writeSettings(dir, { greeting: "Salam", "after.publish": false });
+  await finish(startRun(config, { items: ["one"], from: "b", by: "window" }));
+  expect(readFileSync(join(dir, "out/one/b.txt"), "utf8").trim()).toBe("salam");
+  const last = readRuns(dir)[0];
+  expect(last.info.env).toEqual({ GREETING: "salam" });
+  expect(last.events.find((e) => e.step === "publish")?.event).toBe("skipped"); // switched off
+});
+
+test("run: one run at a time per project, and Stop ends a running command", async () => {
+  const dir = project();
+  const config = loadConfig(dir);
+  const h = startRun(config, { items: ["slow"], by: "window" });
+  if ("busy" in h) throw new Error("busy");
+  await new Promise((r) => setTimeout(r, 300));
+  expect(computeState(config).run?.running).toEqual([{ item: "slow", step: "b" }]);
+  const second = startRun(config, { items: ["one"], by: "terminal" });
+  expect("busy" in second && second.busy.runId).toBe(h.runId);
+
+  const t0 = Date.now();
+  h.stop();
+  await h.finished;
+  expect(Date.now() - t0).toBeLessThan(4000);
+  const slow = computeState(config).items.find((i) => i.id === "slow")!;
+  expect(slow.steps.b).toMatchObject({ status: "failed", error: "stopped" });
+  expect(existsSync(join(dir, "built"))).toBe(false); // nothing new done: no after steps
+});

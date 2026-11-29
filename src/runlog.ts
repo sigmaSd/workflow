@@ -1,0 +1,203 @@
+// What the app keeps in a project's .workflow/ folder (docs/design.md, "Files the app writes"):
+//   runs/<runId>.jsonl          one line per event; the first line describes the run
+//   logs/<runId>/<item>.<step>.log   a command's whole output ("_" for find and after steps)
+//   run.lock                    who is running now: one run at a time per project, window or terminal
+//   settings.json               the chosen settings, so the evening timer uses the window's choices
+// state.ts reads these; runner.ts writes them.
+
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+
+export type RunInfo = {
+  type: "run";
+  runId: string;
+  started: number;
+  /** "window" or "terminal" (the command line, the timer). */
+  by: string;
+  items: string[] | "new" | "failed" | "unfinished";
+  from: string | null;
+  only: string | null;
+  /** The settings' environment variables used for this run. */
+  env: Record<string, string>;
+};
+
+export type Outcome = "done" | "waiting" | "failed" | "skipped";
+
+export type RunEvent = {
+  t: number;
+  /** Absent for find and after steps. */
+  item?: string;
+  step: string;
+  event: "start" | Outcome;
+  code?: number;
+  ms?: number;
+  error?: string;
+  /** Find's result: the ids (and titles) it printed. */
+  found?: { id: string; title: string }[];
+  /** On the "_plan" event: the items this run goes through, once known. */
+  plan?: string[];
+};
+
+/**
+ * Bookkeeping steps, not real ones: "_plan" (the run's items, once known) and "_item" (an item left the
+ * run: its outcome is the event). They give the window its progress bar.
+ */
+export const PLAN = "_plan";
+export const ITEM_END = "_item";
+
+export type Run = { info: RunInfo; events: RunEvent[]; ended: number | null };
+
+export type Lock = { pid: number; runId: string; started: number };
+
+/** How many runs (and their logs) are kept: older ones go when a new run starts. */
+export const KEEP_RUNS = 50;
+
+export const workDir = (dir: string) => join(dir, ".workflow");
+const runsDir = (dir: string) => join(workDir(dir), "runs");
+const lockFile = (dir: string) => join(workDir(dir), "run.lock");
+
+export function logFile(dir: string, runId: string, item: string | undefined, step: string): string {
+  return join(workDir(dir), "logs", runId, `${item ?? "_"}.${step}.log`);
+}
+
+/** Sortable and readable: 20261129-093015-482k3f (milliseconds before the random part, so two runs started
+ * in the same second still sort in order). */
+export function newRunId(now = new Date()): string {
+  const p = (n: number, w = 2) => String(n).padStart(w, "0");
+  const stamp = `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`;
+  return `${stamp}-${p(now.getMilliseconds(), 3)}${Math.random().toString(36).slice(2, 5)}`;
+}
+
+export function startRunLog(dir: string, info: RunInfo): void {
+  mkdirSync(runsDir(dir), { recursive: true });
+  mkdirSync(join(workDir(dir), "logs", info.runId), { recursive: true });
+  writeFileSync(join(runsDir(dir), `${info.runId}.jsonl`), `${JSON.stringify(info)}\n`);
+  pruneRuns(dir);
+}
+
+export function appendEvent(dir: string, runId: string, event: RunEvent): void {
+  appendFileSync(join(runsDir(dir), `${runId}.jsonl`), `${JSON.stringify(event)}\n`);
+}
+
+/** Marks the run as finished (its last line), so a reader knows it didn't just die. */
+export function endRunLog(dir: string, runId: string): void {
+  appendFileSync(join(runsDir(dir), `${runId}.jsonl`), `${JSON.stringify({ type: "end", t: Date.now() })}\n`);
+}
+
+/** The most recent runs, newest first. */
+export function readRuns(dir: string, limit = KEEP_RUNS): Run[] {
+  let files: string[];
+  try {
+    files = readdirSync(runsDir(dir)).filter((f) => f.endsWith(".jsonl"));
+  } catch {
+    return []; // nothing has run in this project yet
+  }
+  files.sort().reverse();
+  const runs: Run[] = [];
+  for (const f of files.slice(0, limit)) {
+    const lines = readFileSync(join(runsDir(dir), f), "utf8")
+      .split("\n")
+      .filter(Boolean);
+    let info: RunInfo | null = null;
+    const events: RunEvent[] = [];
+    let ended: number | null = null;
+    for (const line of lines) {
+      try {
+        const o = JSON.parse(line) as RunInfo | RunEvent | { type: "end"; t: number };
+        if ("type" in o && o.type === "run") info = o;
+        else if ("type" in o && o.type === "end") ended = o.t;
+        else events.push(o as RunEvent);
+      } catch {
+        /* a line cut short by a crash: the rest of the run is still worth reading */
+      }
+    }
+    if (info) runs.push({ info, events, ended });
+  }
+  return runs;
+}
+
+function pruneRuns(dir: string): void {
+  let files: string[];
+  try {
+    files = readdirSync(runsDir(dir))
+      .filter((f) => f.endsWith(".jsonl"))
+      .sort();
+  } catch {
+    return;
+  }
+  for (const f of files.slice(0, Math.max(0, files.length - KEEP_RUNS))) {
+    const runId = f.slice(0, -".jsonl".length);
+    rmSync(join(runsDir(dir), f), { force: true });
+    rmSync(join(workDir(dir), "logs", runId), { recursive: true, force: true });
+  }
+}
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM"; // exists, owned by someone else
+  }
+};
+
+/** The run going on now in this project, if any (a lock left by a process that died doesn't count). */
+export function readLock(dir: string): Lock | null {
+  try {
+    const lock = JSON.parse(readFileSync(lockFile(dir), "utf8")) as Lock;
+    return alive(lock.pid) ? lock : null;
+  } catch {
+    return null; // no lock, or a half-written one: nobody holds it
+  }
+}
+
+/** Takes the project's lock, or returns the lock that is in the way. */
+export function takeLock(dir: string, runId: string): Lock | null {
+  mkdirSync(workDir(dir), { recursive: true });
+  const held = readLock(dir);
+  if (held) return held;
+  rmSync(lockFile(dir), { force: true }); // a dead process's lock
+  try {
+    writeFileSync(lockFile(dir), JSON.stringify({ pid: process.pid, runId, started: Date.now() }), {
+      flag: "wx",
+    });
+    return null;
+  } catch {
+    return readLock(dir) ?? { pid: -1, runId: "?", started: Date.now() }; // someone took it in between
+  }
+}
+
+export function releaseLock(dir: string, runId: string): void {
+  try {
+    const lock = JSON.parse(readFileSync(lockFile(dir), "utf8")) as Lock;
+    if (lock.runId === runId) rmSync(lockFile(dir), { force: true });
+  } catch {
+    /* already gone */
+  }
+}
+
+/** The values chosen in the window: setting id → value; "concurrency"; "after.<id>" for optional after steps. */
+export type SavedSettings = Record<string, string | number | boolean>;
+
+export function readSettings(dir: string): SavedSettings {
+  const file = join(workDir(dir), "settings.json");
+  if (!existsSync(file)) return {};
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as SavedSettings;
+  } catch {
+    return {}; // unreadable: fall back to the defaults rather than refuse to run
+  }
+}
+
+export function writeSettings(dir: string, values: SavedSettings): void {
+  mkdirSync(workDir(dir), { recursive: true });
+  writeFileSync(join(workDir(dir), "settings.json"), `${JSON.stringify(values, null, 2)}\n`);
+}

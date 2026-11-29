@@ -1,0 +1,26 @@
+{
+  "name": "workflow",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Watch a project's pipeline live and drive it: which items are at which step, what failed and why, run, retry or redo",
+  "license": "GPL-3.0-or-later",
+  "author": "Bedis Nbiba",
+  "type": "module",
+  "main": "dist/app/electron.mjs",
+  "scripts": {
+    "dev": "vp build && vp pack && electron . --dev",
+    "dist": "vp build && vp pack"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "electron": "45.5.0",
+    "typescript": "^7.0.2",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=24.11"
+  },
+  "packageManager": "pnpm@12.23.0",
+  "desktopName": "workflow.desktop",
+  "productName": "Workflow"
+}

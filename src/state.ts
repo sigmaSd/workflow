@@ -1,0 +1,243 @@
+// Where every item stands, worked out from scratch each time (docs/design.md, "State, derived each time"):
+// the steps' `done` files say what is done — whoever did it, the window, a terminal or the evening timer —
+// and the run log says what is running, waiting or failed since. Nothing here is stored.
+
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { type Config, fill, ID_RE, listIds } from "./config.ts";
+import { ITEM_END, type Lock, PLAN, readLock, readRuns, type Run, type RunEvent } from "./runlog.ts";
+
+export type Status = "done" | "stale" | "running" | "waiting" | "failed" | "todo";
+
+export type StepState = {
+  status: Status;
+  /** When it got this status (the done file's time, or the run event's). */
+  at: number | null;
+  ms: number | null;
+  error: string | null;
+  /** The run the status comes from, for its log. */
+  runId: string | null;
+};
+
+export type ItemState = {
+  id: string;
+  title: string;
+  /** The item as a whole: "done" once its last step is done, else its first step that isn't. */
+  status: Status;
+  /** The step that status comes from (null when done). */
+  at: string | null;
+  steps: Record<string, StepState>;
+  /** Latest activity, for sorting newest first. */
+  touched: number;
+};
+
+export type Counts = Record<Status, number>;
+
+export type AfterState = {
+  status: Status;
+  at: number | null;
+  ms: number | null;
+  error: string | null;
+  runId: string | null;
+};
+
+export type CurrentRun = {
+  runId: string;
+  by: string;
+  started: number;
+  /** Items this run will go through (known once Find is over). */
+  total: number;
+  finished: number;
+  running: { item: string | null; step: string }[];
+};
+
+export type State = {
+  items: ItemState[];
+  counts: Record<string, Counts>;
+  after: Record<string, AfterState>;
+  find: AfterState;
+  run: CurrentRun | null;
+};
+
+const emptyCounts = (): Counts => ({ done: 0, stale: 0, running: 0, waiting: 0, failed: 0, todo: 0 });
+/** File times and event times come from different clocks (disk, Date.now): treat this close as "same time". */
+const SLACK_MS = 1000;
+
+export function computeState(config: Config): State {
+  const { dir } = config;
+  const runs = readRuns(dir);
+  const lock = readLock(dir);
+  const last = lastAttempts(runs);
+  const titles = foundTitles(runs);
+
+  const ids = new Set<string>();
+  for (const t of config.items) for (const id of listIds(dir, t)) ids.add(id);
+  for (const key of last.keys()) {
+    const id = key.split("\u0000")[0];
+    if (id && ID_RE.test(id)) ids.add(id); // tried but left no file yet (e.g. failed at the first step)
+  }
+
+  const counts: State["counts"] = Object.fromEntries(config.steps.map((s) => [s.id, emptyCounts()]));
+  const items: ItemState[] = [];
+  for (const id of ids) {
+    const steps: Record<string, StepState> = {};
+    let prevDone: number | null = null;
+    let touched = 0;
+    for (const step of config.steps) {
+      const doneAt = step.done ? mtime(join(dir, fill(step.done, id))) : null;
+      const attempt = last.get(`${id}\u0000${step.id}`);
+      const st = stepState(doneAt, attempt, lock, prevDone);
+      steps[step.id] = st;
+      counts[step.id][st.status]++;
+      if (doneAt !== null) prevDone = doneAt;
+      touched = Math.max(touched, st.at ?? 0);
+    }
+    const lastStep = config.steps[config.steps.length - 1];
+    const finished = steps[lastStep.id].status === "done";
+    const first = finished ? null : config.steps.find((s) => steps[s.id].status !== "done");
+    items.push({
+      id,
+      title: readTitle(config, id) ?? titles.get(id) ?? "",
+      status: first ? steps[first.id].status : "done",
+      at: first?.id ?? null,
+      steps,
+      touched,
+    });
+  }
+  items.sort((a, b) => b.touched - a.touched || a.id.localeCompare(b.id));
+
+  const after: State["after"] = {};
+  for (const a of config.after) after[a.id] = attemptOnly(last.get(`\u0000${a.id}`), lock);
+  return {
+    items,
+    counts,
+    after,
+    find: attemptOnly(last.get("\u0000find"), lock),
+    run: currentRun(runs, lock),
+  };
+}
+
+function stepState(
+  doneAt: number | null,
+  attempt: Attempt | undefined,
+  lock: Lock | null,
+  prevDone: number | null,
+): StepState {
+  const base = { ms: null, error: null, runId: null };
+  // a later attempt than the done file decides; otherwise the file does
+  if (attempt && (doneAt === null || attempt.t > doneAt + SLACK_MS)) {
+    const st = attemptOnly(attempt, lock);
+    if (st.status === "done" && doneAt === null) return st; // a step without a done file
+    if (st.status !== "done") return st;
+  }
+  if (doneAt !== null) {
+    const stale = prevDone !== null && prevDone > doneAt + SLACK_MS;
+    return { ...base, status: stale ? "stale" : "done", at: doneAt, runId: attempt?.runId ?? null };
+  }
+  return { ...base, status: "todo", at: null };
+}
+
+type Attempt = RunEvent & { runId: string; runAlive: boolean };
+
+function attemptOnly(a: Attempt | undefined, lock: Lock | null): AfterState {
+  if (!a) return { status: "todo", at: null, ms: null, error: null, runId: null };
+  if (a.event === "start") {
+    // started and not finished: running if its run still is, else it was cut off (stopped, crashed)
+    const running = a.runAlive && lock?.runId === a.runId;
+    return {
+      status: running ? "running" : "failed",
+      at: a.t,
+      ms: null,
+      error: running ? null : "stopped before it finished",
+      runId: a.runId,
+    };
+  }
+  const status: Status = a.event === "skipped" ? "todo" : a.event;
+  return { status, at: a.t, ms: a.ms ?? null, error: a.error ?? null, runId: a.runId };
+}
+
+/** The latest event per item+step across all kept runs ("" item for find and after steps). */
+function lastAttempts(runs: Run[]): Map<string, Attempt> {
+  const map = new Map<string, Attempt>();
+  // runs come newest first; walk oldest first so later events win
+  for (const run of [...runs].reverse()) {
+    const runAlive = run.ended === null;
+    for (const e of run.events) {
+      if (e.event === "skipped" || e.step.startsWith("_")) continue; // not an attempt at a step
+      map.set(`${e.item ?? ""}\u0000${e.step}`, { ...e, runId: run.info.runId, runAlive });
+    }
+  }
+  return map;
+}
+
+function foundTitles(runs: Run[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const run of [...runs].reverse())
+    for (const e of run.events) for (const f of e.found ?? []) if (f.title) map.set(f.id, f.title);
+  return map;
+}
+
+function currentRun(runs: Run[], lock: Lock | null): CurrentRun | null {
+  if (!lock) return null;
+  const run = runs.find((r) => r.info.runId === lock.runId);
+  if (!run) return null;
+  const open = new Map<string, { item: string | null; step: string }>();
+  for (const e of run.events) {
+    if (e.step.startsWith("_")) continue;
+    const key = `${e.item ?? ""}\u0000${e.step}`;
+    if (e.event === "start") open.set(key, { item: e.item ?? null, step: e.step });
+    else open.delete(key);
+  }
+  const plan = run.events.find((e) => e.step === PLAN)?.plan;
+  return {
+    runId: run.info.runId,
+    by: run.info.by,
+    started: run.info.started,
+    total: plan?.length ?? 0,
+    finished: run.events.filter((e) => e.step === ITEM_END).length,
+    running: [...open.values()],
+  };
+}
+
+const titleCache = new Map<string, { m: number; title: string | null }>();
+
+function readTitle(config: Config, id: string): string | null {
+  for (const t of config.item.title) {
+    const title = readField(join(config.dir, fill(t.file, id)), t.field);
+    if (title) return title;
+  }
+  return null;
+}
+
+function readField(file: string, field: string): string | null {
+  const m = mtime(file);
+  if (m === null) return null;
+  const key = `${file}\u0000${field}`;
+  const cached = titleCache.get(key);
+  if (cached?.m === m) return cached.title;
+  let title: string | null = null;
+  try {
+    // one JSON object, or (a tool that appends) several lines of them: then the last one
+    const text = readFileSync(file, "utf8").trim();
+    let o: Record<string, unknown>;
+    try {
+      o = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      o = JSON.parse(text.slice(text.lastIndexOf("\n") + 1)) as Record<string, unknown>;
+    }
+    const v = o[field];
+    title = typeof v === "string" ? v.trim().replace(/\s+/g, " ") : null;
+  } catch {
+    /* not JSON (yet): no title rather than no item */
+  }
+  titleCache.set(key, { m, title });
+  return title;
+}
+
+function mtime(file: string): number | null {
+  try {
+    return statSync(file).mtimeMs;
+  } catch {
+    return null;
+  }
+}

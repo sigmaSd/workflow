@@ -150,7 +150,7 @@ hash of the trusted file is kept in the app's settings.
 ## The window
 
 - Top bar (our own title bar): "Workflow" + version, the project (menu: recent, Open folder…), ▶ Start (the same for every workflow),
-  Run (new / failed / unfinished / selected), Stop.
+  Stop. Running a subset is in the items list: "Run these N" for a filter, "Run the N selected" for ticked ones.
 - **The diagram**: one box per step with its counts (done, running, waiting, failed, to do), arrows between;
   the after steps past a divider, Publish with its switch. Clicking a count filters the list; a box's gear
   opens the settings for that step.

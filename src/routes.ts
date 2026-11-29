@@ -5,7 +5,17 @@
 // Projects: only folders the user opened are served (the recent list), and nothing runs until the user has
 // trusted that exact workflow.json (its hash): its commands run as the user, like an npm script.
 
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { type Config, ConfigError, fill, ID_RE, loadConfig } from "./config.ts";
 import { logFile, readLock, readRuns, readSettings, writeSettings } from "./runlog.ts";
@@ -164,7 +174,10 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         const known = step === "find" || [...p.config.steps, ...p.config.after].some((s) => s.id === step);
         if (!/^[\w-]+$/.test(run) || !known || (id !== null && !ID_RE.test(id)))
           return json({ error: "unknown log" }, 404);
-        return json(readText(logFile(p.config.dir, run, id ?? undefined, step)));
+        const file = logFile(p.config.dir, run, id ?? undefined, step);
+        // ?from=<byte>: only what was written since (the live view follows a running step this way)
+        const from = q("from");
+        return json(from === null ? readText(file) : readFrom(file, Number(from)));
       }
 
       case "POST /api/run": {
@@ -344,6 +357,37 @@ function events(reload: () => Loaded, signal: AbortSignal, pollMs: number): Resp
     headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" },
   });
 }
+
+/** The bytes of a log written since `from` (at most LIVE_CHUNK), cut on a whole character, and where to go on. */
+export function readFrom(file: string, from: number): { text: string; next: number; size: number | null } {
+  let fd: number;
+  try {
+    fd = openSync(file, "r");
+  } catch {
+    return { text: "", next: 0, size: null }; // not written yet: the command hasn't printed anything
+  }
+  try {
+    const size = fstatSync(fd).size;
+    const start = Number.isInteger(from) && from >= 0 && from <= size ? from : 0;
+    const buf = Buffer.alloc(Math.min(LIVE_CHUNK, size - start));
+    readSync(fd, buf, 0, buf.length, start);
+    // don't cut a character in two: stop before an unfinished UTF-8 sequence (it comes with the next chunk)
+    let end = buf.length;
+    let back = 0;
+    while (back < 4 && end - back - 1 >= 0 && (buf[end - back - 1] & 0xc0) === 0x80) back++;
+    if (end - back - 1 >= 0) {
+      const lead = buf[end - back - 1];
+      const len = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
+      if (len > back + 1) end -= back + 1;
+    }
+    return { text: buf.subarray(0, end).toString("utf8"), next: start + end, size };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** How much of a log one request of the live view brings at most. */
+const LIVE_CHUNK = 256 * 1024;
 
 function readText(file: string): {
   text: string | null;

@@ -138,3 +138,21 @@ test("api: the folder picker opens a project, and a folder without workflow.json
   expect((await call("POST", "/api/projects/pick", {}))?.data.name).toBe("demo");
   expect((await call("GET", "/api/projects"))?.data.last).toBe(dir);
 });
+
+test("api: a log is read on from a byte offset, never cutting a character in two", async () => {
+  const { readFrom } = await import("../src/routes.ts");
+  const file = join(root, "live.log");
+  mkdirSync(root, { recursive: true });
+  writeFileSync(file, "سلام\nok");
+  const all = readFrom(file, 0);
+  expect(all.text).toBe("سلام\nok");
+  // from the middle of the 2-byte "ل": the reader is given an offset it got from a previous read, so this
+  // only checks the end side: a read that stops inside a character leaves it for the next one
+  const partial = Buffer.from("سلام\nok").subarray(0, 3); // "س" and half of "ل"
+  writeFileSync(file, partial);
+  expect(readFrom(file, 0)).toMatchObject({ text: "س", next: 2 });
+  writeFileSync(file, "سلام\nok");
+  expect(readFrom(file, 2).text).toBe("لام\nok");
+  expect(readFrom(file, all.next)).toMatchObject({ text: "", next: all.next });
+  expect(readFrom(join(root, "missing.log"), 0)).toMatchObject({ text: "", size: null });
+});

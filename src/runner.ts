@@ -73,7 +73,9 @@ export function startRun(config: Config, req: RunRequest): RunHandle | { busy: L
   const ctx: Ctx = {
     config,
     runId,
-    env: { ...process.env, ...env } as NodeJS.ProcessEnv,
+    // PYTHONUNBUFFERED: Python tools (yt-dlp…) print each line at once instead of holding it back when
+    // their output is a file, so a live view of the log shows them working
+    env: { ...process.env, PYTHONUNBUFFERED: "1", ...env } as NodeJS.ProcessEnv,
     children,
     stopped: () => stopping,
   };

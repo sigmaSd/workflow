@@ -174,6 +174,7 @@ export async function startWorkflow(): Promise<void> {
       h("aside", { id: "detail", class: "detail", hidden: true }),
     ),
   );
+  document.body.append(h("section", { id: "live", class: "live", hidden: true }));
   renderBar();
   document.addEventListener("click", (e) => {
     if (!(e.target as Element).closest(".menu, [data-menu]")) closeMenus();
@@ -519,7 +520,11 @@ function renderDiagram(): void {
       st.at ? h("div", { class: "hint" }, S.ago(Date.now() - st.at)) : null,
       st.status === "failed" && st.error ? h("pre", { class: "error small" }, st.error) : null,
       st.runId
-        ? h("button", { class: "link", onclick: () => void showLog(st.runId!, null, a.id) }, S.log)
+        ? h(
+            "button",
+            { class: "link", onclick: () => openLive(st.runId!, null, a.id, st.status === "running") },
+            S.log,
+          )
         : null,
       a.optional
         ? h(
@@ -610,6 +615,7 @@ function renderRunbar(): void {
           "div",
           { class: "now-row" },
           h("button", { class: "chip s-running", onclick: () => r.item && select(r.item) }, label(r)),
+          h("button", { class: "link", onclick: () => openLive(run.runId, r.item, r.step, true) }, S.live),
           r.progress
             ? h(
                 "span",
@@ -871,6 +877,13 @@ async function renderDetail(): Promise<void> {
             },
             S.runOnly,
           ),
+          st?.status === "running" && st.runId
+            ? h(
+                "button",
+                { class: "small primary", onclick: () => openLive(st.runId!, trail.id, s.id, true) },
+                S.live,
+              )
+            : null,
         ),
         st?.error && st.status !== "done" ? h("pre", { class: "error", dir: "auto" }, st.error) : null,
         s.outputs.map((o) => {
@@ -905,7 +918,6 @@ async function renderDetail(): Promise<void> {
               { class: "attempts" },
               h("summary", {}, `${S.attempts} (${s.attempts.length})`),
               s.attempts.map((a) => {
-                const key = `log:${a.runId}:${s.id}`;
                 return h(
                   "div",
                   { class: "attempt" },
@@ -919,15 +931,10 @@ async function renderDetail(): Promise<void> {
                     "button",
                     {
                       class: "link",
-                      onclick: () =>
-                        void toggleView(
-                          key,
-                          `/api/log?${q(p.dir)}&run=${a.runId}&id=${encodeURIComponent(trail.id)}&step=${s.id}`,
-                        ),
+                      onclick: () => openLive(a.runId, trail.id, s.id, false),
                     },
                     S.log,
                   ),
-                  viewer(key, "log"),
                 );
               }),
             )
@@ -969,23 +976,136 @@ async function toggleView(key: string, url: string): Promise<void> {
   await renderDetail();
 }
 
-async function showLog(runId: string, item: string | null, step: string): Promise<void> {
-  if (!snap) return;
-  const r = await api<TextReply>(
-    `/api/log?${q(snap.project.dir)}&run=${runId}${item ? `&id=${item}` : ""}&step=${step}`,
-  ).catch(() => null);
-  const dialog = h(
-    "dialog",
-    { class: "log-dialog" },
-    h(
-      "div",
-      { class: "detail-head" },
-      h("b", {}, `${step} · ${runId}`),
-      h("button", { class: "link", onclick: () => dialog.remove() }, S.close),
-    ),
-    h("pre", {}, r?.text ?? ""),
-  ) as HTMLDialogElement;
-  document.body.append(dialog);
-  dialog.showModal();
-  dialog.addEventListener("close", () => dialog.remove());
+// ---------------------------------------------------------------------------------------------- live view
+
+/**
+ * A step's output in a drawer at the bottom: following it while it runs (only the new bytes, every 0.7 s,
+ * like `tail -f`), or the whole log of a finished attempt. It reads like a terminal: a carriage return
+ * rewrites the line (progress counters), colour codes are dropped, and it stays at the bottom unless you
+ * scroll up to read.
+ */
+type Live = {
+  runId: string;
+  item: string | null;
+  step: string;
+  follow: boolean;
+  next: number;
+  lines: string[];
+  cur: string;
+  cr: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+  token: number;
+};
+let live: Live | null = null;
+/** Lines kept in the drawer: the end of a long log is what matters while following it. */
+const LIVE_LINES = 5000;
+// eslint-disable-next-line no-control-regex -- terminal colour and title codes some tools print
+const ESCAPES = /\u001b\[[0-9;?]*[A-Za-z]|\u001b\][^\u0007]*\u0007/g;
+
+function openLive(runId: string, item: string | null, step: string, follow: boolean): void {
+  closeLive();
+  live = {
+    runId,
+    item,
+    step,
+    follow,
+    next: 0,
+    lines: [],
+    cur: "",
+    cr: false,
+    timer: null,
+    token: Math.random(),
+  };
+  document.body.classList.add("live-open");
+  renderLive(true);
+  void pull(live.token);
+}
+
+function closeLive(): void {
+  if (live?.timer) clearTimeout(live.timer);
+  live = null;
+  document.body.classList.remove("live-open");
+  $("live").hidden = true;
+}
+
+/** Still running? (from the latest snapshot: the run going on now, and this item's step in it) */
+function liveRunning(l: Live): boolean {
+  const run = snap?.state.run;
+  return (
+    !!run &&
+    run.runId === l.runId &&
+    run.running.some((r) => r.step === l.step && (r.item ?? null) === l.item)
+  );
+}
+
+async function pull(token: number): Promise<void> {
+  const l = live;
+  if (!l || l.token !== token || !snap) return;
+  const wasRunning = liveRunning(l);
+  const url = `/api/log?${q(snap.project.dir)}&run=${l.runId}&step=${l.step}${l.item ? `&id=${encodeURIComponent(l.item)}` : ""}&from=${l.next}`;
+  const r = await api<{ text: string; next: number }>(url).catch(() => null);
+  if (live !== l || l.token !== token) return; // closed or replaced meanwhile
+  if (r) {
+    feed(l, r.text);
+    const more = r.next > l.next && r.text.length >= 200_000; // a big log: the rest comes right away
+    l.next = r.next;
+    renderLive(false);
+    if (more) return void pull(token);
+  }
+  if (!l.follow) return;
+  // it ended: one more read after the end (the last lines), then stop following
+  if (!wasRunning) {
+    l.follow = false;
+    renderLive(false);
+    return;
+  }
+  l.timer = setTimeout(() => void pull(token), 700);
+}
+
+function feed(l: Live, text: string): void {
+  for (const ch of text.replace(ESCAPES, "")) {
+    if (ch === "\r") {
+      l.cr = true;
+    } else if (ch === "\n") {
+      l.lines.push(l.cur);
+      l.cur = "";
+      l.cr = false;
+    } else {
+      if (l.cr) l.cur = ""; // a lone carriage return: the line is written again (a progress counter)
+      l.cr = false;
+      l.cur += ch;
+    }
+  }
+  if (l.lines.length > LIVE_LINES) l.lines.splice(0, l.lines.length - LIVE_LINES);
+}
+
+function renderLive(fresh: boolean): void {
+  const el = $("live");
+  const l = live;
+  if (!l || !snap) return;
+  el.hidden = false;
+  const step =
+    [...snap.project.steps, ...snap.project.after].find((s) => s.id === l.step)?.label ??
+    (l.step === "find" ? S.find : l.step);
+  const outcome: Status | null = l.follow
+    ? "running"
+    : ((l.item
+        ? snap.state.items.find((i) => i.id === l.item)?.steps[l.step]?.status
+        : (snap.state.after[l.step] ?? snap.state.find)?.status) ?? null);
+  let pre = el.querySelector("pre");
+  const atBottom = !pre || pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
+  if (fresh || !pre) {
+    pre = h("pre", { dir: "auto" }) as HTMLPreElement;
+    put(el, h("div", { class: "live-head" }), pre);
+  }
+  put(
+    el.querySelector(".live-head")!,
+    h("b", {}, l.item ? `${l.item} · ${step}` : step),
+    outcome ? pill(outcome) : null,
+    h("span", { class: "muted" }, l.follow ? S.following : S.wholeLog),
+    h("span", { class: "grow" }),
+    h("button", { class: "link", onclick: closeLive }, S.close),
+  );
+  pre.textContent = l.lines.join("\n") + (l.cur ? `\n${l.cur}` : "") || S.noOutput;
+  if (atBottom) pre.scrollTop = pre.scrollHeight;
 }

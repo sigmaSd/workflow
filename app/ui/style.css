@@ -794,3 +794,10 @@ button.about:hover {
 body.live-open #app {
   padding-bottom: calc(42vh + 24px);
 }
+.commands .was code {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+.commands td > div + div {
+  margin-top: 2px;
+}

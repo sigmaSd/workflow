@@ -11,7 +11,11 @@ export const S = {
   trustTitle: "Run this project's commands?",
   trustText:
     "Workflow runs the commands in this workflow.json as you, in the project folder, like an npm script. Look at them before you go on.",
-  trustChanged: "workflow.json changed since you last trusted it.",
+  trustChangedTitle: "Some commands changed",
+  trustChanged:
+    "Since you last trusted this project, these commands in its workflow.json changed (labels and descriptions don't count). Look at them before you go on.",
+  added: "(new)",
+  removed: "(removed)",
   trust: "Trust and continue",
 
   findNew: "Find new",

@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { type Config, ConfigError, fill, ID_RE, loadConfig } from "./config.ts";
+import { type Command, commandsOf, type Config, ConfigError, fill, ID_RE, loadConfig } from "./config.ts";
 import { logFile, readLock, readRuns, readSettings, writeSettings } from "./runlog.ts";
 import { activeRun, type RunRequest, startRun } from "./runner.ts";
 import { cleanValue, effective } from "./settings.ts";
@@ -33,7 +33,15 @@ export type RoutesOptions = {
   pollMs?: number;
 };
 
-type Store = { recent: string[]; trusted: Record<string, string>; last: string | null };
+/** What the user approved for a project: the commands' hash, and the commands themselves (to show changes). */
+type Trust = { hash: string; commands: Command[] };
+/** `trusted` held a bare hash of the whole file before 29 Nov 2026: such an entry counts as not trusted. */
+type Store = { recent: string[]; trusted: Record<string, Trust | string>; last: string | null };
+
+const isTrusted = (s: Store, config: Config) => {
+  const t = s.trusted[config.dir];
+  return typeof t === "object" && t.hash === config.hash;
+};
 
 /** How many recent projects are remembered. */
 const RECENT = 12;
@@ -56,11 +64,13 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
   };
 
   /** A project the user opened before, with its workflow.json read now (it may have changed). */
-  const project = (dir: string | null): { config: Config; trusted: boolean } | Response => {
+  const project = (dir: string | null): Loaded => {
     if (!dir || !load().recent.includes(dir)) return json({ error: "unknown project" }, 404);
     try {
       const config = loadConfig(dir);
-      return { config, trusted: load().trusted[dir] === config.hash };
+      const s = load();
+      const t = s.trusted[dir];
+      return { config, trusted: isTrusted(s, config), previous: typeof t === "object" ? t.commands : null };
     } catch (err) {
       return configError(err);
     }
@@ -81,9 +91,9 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
     return json({
       dir,
       name: config.name,
-      trusted: s.trusted[dir] === config.hash,
+      trusted: isTrusted(s, config),
       hash: config.hash,
-      commands: commands(config),
+      commands: commandsOf(config),
     });
   };
 
@@ -104,7 +114,7 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
           projects: s.recent.map((dir) => {
             try {
               const c = loadConfig(dir);
-              return { dir, name: c.name, trusted: s.trusted[dir] === c.hash };
+              return { dir, name: c.name, trusted: isTrusted(s, c) };
             } catch (err) {
               return { dir, name: dir.split("/").pop(), trusted: false, error: (err as Error).message };
             }
@@ -122,11 +132,11 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
       case "POST /api/projects/trust": {
         const p = project(str(body.dir));
         if (p instanceof Response) return p;
-        // trust is for the file the user was shown: if it changed since, they must look again
+        // trust is for the commands the user was shown: if they changed since, they must look again
         if (body.hash !== p.config.hash)
           return json({ error: "workflow.json changed: look at it again" }, 409);
         const s = load();
-        s.trusted[p.config.dir] = p.config.hash;
+        s.trusted[p.config.dir] = { hash: p.config.hash, commands: commandsOf(p.config) };
         save(s);
         return json({ ok: true });
       }
@@ -142,7 +152,7 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
 
       case "GET /api/state": {
         const p = project(q("project"));
-        return p instanceof Response ? p : json(snapshot(p.config, p.trusted));
+        return p instanceof Response ? p : json(snapshot(p.config, p.trusted, p.previous));
       }
       case "GET /api/events": {
         const p = project(q("project"));
@@ -233,7 +243,7 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
 }
 
 /** Everything the window shows for a project. */
-function snapshot(config: Config, trusted: boolean) {
+function snapshot(config: Config, trusted: boolean, previous: Command[] | null) {
   return {
     project: {
       dir: config.dir,
@@ -258,20 +268,30 @@ function snapshot(config: Config, trusted: boolean) {
       settings: config.settings,
       trusted,
       hash: config.hash,
-      commands: trusted ? null : commands(config),
+      commands: trusted ? null : commandsOf(config),
+      changes: trusted ? null : changes(previous, commandsOf(config)),
     },
     settings: effective(config, readSettings(config.dir)),
     state: computeState(config),
   };
 }
 
-/** What the trust prompt lists: every command the project would run. */
-function commands(config: Config) {
-  return [
-    ...(config.find ? [{ step: "find", run: config.find.run }] : []),
-    ...config.steps.map((s) => ({ step: s.id, run: s.run })),
-    ...config.after.map((s) => ({ step: s.id, run: s.run })),
-  ];
+/**
+ * What changed since the user last trusted this project: commands added, removed or different. Null when
+ * there is nothing to compare with (never trusted): the prompt then lists every command.
+ */
+export function changes(before: Command[] | null, now: Command[]) {
+  if (!before) return null;
+  const old = new Map(before.map((c) => [c.key, c]));
+  const list: { label: string; before: string | null; after: string | null }[] = [];
+  for (const c of now) {
+    const o = old.get(c.key);
+    if (!o) list.push({ label: c.label, before: null, after: c.run });
+    else if (o.run !== c.run) list.push({ label: c.label, before: o.run, after: c.run });
+    old.delete(c.key);
+  }
+  for (const o of old.values()) list.push({ label: o.label, before: o.run, after: null });
+  return list;
 }
 
 /** One item's trail: each step's status, its recent attempts (newest first) and its outputs. */
@@ -316,7 +336,7 @@ function trail(config: Config, id: string) {
 }
 
 /** Server-Sent Events: the whole snapshot whenever it changed, checked every pollMs while the window listens. */
-type Loaded = { config: Config; trusted: boolean } | Response;
+type Loaded = { config: Config; trusted: boolean; previous: Command[] | null } | Response;
 
 function events(reload: () => Loaded, signal: AbortSignal, pollMs: number): Response {
   const encoder = new TextEncoder();
@@ -329,7 +349,7 @@ function events(reload: () => Loaded, signal: AbortSignal, pollMs: number): Resp
         const data =
           p instanceof Response
             ? JSON.stringify({ error: "project unavailable" })
-            : JSON.stringify(snapshot(p.config, p.trusted));
+            : JSON.stringify(snapshot(p.config, p.trusted, p.previous));
         if (data === last) return;
         last = data;
         try {

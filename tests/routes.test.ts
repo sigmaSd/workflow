@@ -2,7 +2,7 @@
 // and logs it doesn't declare) and what it serves (state, an item's trail, outputs, logs, settings).
 
 import "./_env.ts";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
 import { createRoutes } from "../src/routes.ts";
@@ -62,7 +62,7 @@ test("api: a project must be opened before it is served, and trusted before anyt
   const opened = await call("POST", "/api/projects/open", { dir });
   expect(opened?.data).toMatchObject({ name: "demo", trusted: false });
   expect(opened?.data.commands).toEqual([
-    { step: "make", run: "mkdir -p out && echo made {id} > out/{id}.txt" },
+    { key: "step:make", label: "make", run: "mkdir -p out && echo made {id} > out/{id}.txt" },
   ]);
 
   expect((await call("POST", "/api/run", { dir, items: ["a"] }))?.status).toBe(403);
@@ -77,16 +77,23 @@ test("api: a project must be opened before it is served, and trusted before anyt
   const state = (await call("GET", `/api/state?${qs(dir)}`))?.data;
   expect(state?.state.items[0]).toMatchObject({ id: "a", status: "done" });
 
-  // a changed workflow.json needs trusting again
+  // labels, hints and descriptions don't count: still trusted
+  const sameCommands = JSON.parse(readFileSync(join(dir, "workflow.json"), "utf8"));
+  sameCommands.steps[0].label = "Make it";
+  sameCommands.steps[0].about = "Writes a file.";
+  writeFileSync(join(dir, "workflow.json"), JSON.stringify(sameCommands));
+  expect((await call("GET", `/api/state?${qs(dir)}`))?.data.project.trusted).toBe(true);
+
+  // a changed command needs trusting again, and the prompt gets just that change
   writeFileSync(
     join(dir, "workflow.json"),
-    JSON.stringify({
-      name: "demo",
-      items: ["out/{id}.txt"],
-      steps: [{ id: "make", run: "rm -rf ~ # {id}" }],
-    }),
+    JSON.stringify({ ...sameCommands, steps: [{ ...sameCommands.steps[0], run: "rm -rf ~ # {id}" }] }),
   );
-  expect((await call("GET", `/api/state?${qs(dir)}`))?.data.project.trusted).toBe(false);
+  const changed = (await call("GET", `/api/state?${qs(dir)}`))?.data.project;
+  expect(changed.trusted).toBe(false);
+  expect(changed.changes).toEqual([
+    { label: "make", before: "mkdir -p out && echo made {id} > out/{id}.txt", after: "rm -rf ~ # {id}" },
+  ]);
   expect((await call("POST", "/api/run", { dir, items: ["a"] }))?.status).toBe(403);
 });
 

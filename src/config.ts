@@ -85,7 +85,10 @@ export type Config = {
   steps: Step[];
   after: AfterStep[];
   settings: Setting[];
-  /** SHA-256 of workflow.json: trust is given to this exact file. */
+  /**
+   * SHA-256 of what can run (commandsOf): trust is given to these exact commands, so editing a label, a
+   * hint or a description doesn't ask again, while any changed command does.
+   */
   hash: string;
 };
 
@@ -122,7 +125,38 @@ export function loadConfig(dir: string): Config {
   const problems: string[] = [];
   const config = parse(raw, problems);
   if (problems.length || !config) throw new ConfigError(file, problems);
-  return { ...config, dir, hash: createHash("sha256").update(text).digest("hex") };
+  return {
+    ...config,
+    dir,
+    hash: createHash("sha256")
+      .update(JSON.stringify(commandsOf(config)))
+      .digest("hex"),
+  };
+}
+
+/** One thing that can run: a command, or the environment a setting's choice gives every command. */
+export type Command = { key: string; label: string; run: string };
+
+/**
+ * Everything in a workflow.json that decides what runs, in a stable order: what the user trusts (and what a
+ * new trust prompt compares, to show only what changed).
+ */
+export function commandsOf(config: Pick<Config, "find" | "steps" | "after" | "settings">): Command[] {
+  const list: Command[] = [];
+  if (config.find) list.push({ key: "find", label: "find", run: config.find.run });
+  for (const s of config.steps) list.push({ key: `step:${s.id}`, label: s.id, run: s.run });
+  for (const s of config.after) list.push({ key: `after:${s.id}`, label: s.id, run: s.run });
+  for (const s of config.settings)
+    if (s.kind === "choice")
+      for (const c of s.choices)
+        list.push({
+          key: `setting:${s.id}:${c.label}`,
+          label: `${s.label}: ${c.label}`,
+          run: Object.entries(c.env)
+            .map(([k, v]) => `${k}=${v}`)
+            .join("  "),
+        });
+  return list;
 }
 
 /** Every id found under one path template, e.g. "work/{id}/meta.json" → the folders in work/ holding a meta.json. */

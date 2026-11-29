@@ -53,7 +53,9 @@ type Snapshot = {
     settings: Setting[];
     trusted: boolean;
     hash: string;
-    commands: { step: string; run: string }[] | null;
+    commands: { key: string; label: string; run: string }[] | null;
+    /** What changed since the user last trusted the project (null: never trusted, all commands are listed). */
+    changes: { label: string; before: string | null; after: string | null }[] | null;
   };
   settings: {
     values: Record<string, string | number | boolean>;
@@ -349,13 +351,35 @@ function renderTrust(): void {
   if (p.trusted) return;
   put(
     el,
-    h("h2", {}, S.trustTitle),
-    h("p", {}, S.trustText),
-    h(
-      "table",
-      { class: "commands" },
-      (p.commands ?? []).map((c) => h("tr", {}, h("th", {}, c.step), h("td", {}, h("code", {}, c.run)))),
-    ),
+    h("h2", {}, p.changes ? S.trustChangedTitle : S.trustTitle),
+    h("p", {}, p.changes ? S.trustChanged : S.trustText),
+    p.changes
+      ? h(
+          "table",
+          { class: "commands" },
+          p.changes.map((c) =>
+            h(
+              "tr",
+              {},
+              h("th", {}, c.label),
+              h(
+                "td",
+                {},
+                c.before !== null
+                  ? h("div", { class: "was" }, h("code", {}, c.before))
+                  : h("div", { class: "muted" }, S.added),
+                c.after !== null
+                  ? h("div", {}, h("code", {}, c.after))
+                  : h("div", { class: "muted" }, S.removed),
+              ),
+            ),
+          ),
+        )
+      : h(
+          "table",
+          { class: "commands" },
+          (p.commands ?? []).map((c) => h("tr", {}, h("th", {}, c.label), h("td", {}, h("code", {}, c.run)))),
+        ),
     h(
       "button",
       {

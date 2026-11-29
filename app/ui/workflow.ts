@@ -678,77 +678,15 @@ function settingControl(s: Setting): HTMLElement {
   return h("label", { class: "setting" }, h("span", {}, s.label, about(text, s.label)), input);
 }
 
-/** Words before a number setting's unit in its label ("Max pages" → pages), dropped from the summary. */
-const UNIT_FILLER = new Set(["max", "maximum", "min", "minimum", "number", "of", "how", "many", "the"]);
-
-/**
- * A setting in a few words, for its box's summary line: a choice by its label, a number with a short unit
- * taken from the setting's label ("Lives to look at": 30 lives), a switch or a text with its label.
- */
-function settingSummary(s: Setting): string {
-  const value = snap!.settings.values[s.id];
-  if (s.kind === "choice") return String(value);
-  if (s.kind === "toggle") return value === true ? S.settingOn(s.label) : S.settingOff(s.label);
-  if (s.kind === "text") return `${s.label}: ${String(value ?? "") || "—"}`;
-  const words = s.label.toLowerCase().split(/\s+/);
-  // kept as it is: cutting an "s" for 1 goes wrong as often as not (lives → live)
-  const unit = words.find((w) => w && !UNIT_FILLER.has(w)) ?? "";
-  return `${String(value)} ${unit}`.trim();
-}
-
-/**
- * A box's settings behind one short line ("Codex Sol (high) · 2 at a time ✎"): the boxes stay narrow, and a
- * click opens the fields themselves in a small popover beside it. Changes save as they are made; Escape or a
- * click elsewhere closes it. `limit`: the step whose "at a time" is among them.
- */
-function settingsLine(key: string, title: string, list: Setting[], limit: string | null): HTMLElement | null {
+/** A box's settings, their fields right on the box (the user prefers that to a summary behind a click). */
+function settingsLine(
+  _key: string,
+  _title: string,
+  list: Setting[],
+  limit: string | null,
+): HTMLElement | null {
   if (!list.length && !limit) return null;
-  const parts = list.map(settingSummary);
-  if (limit) {
-    const n = snap!.settings.atATime[limit];
-    parts.push(n === null ? S.noLimit : S.nAtATime(n));
-  }
-  const text = parts.join(" · ");
-  return h(
-    "button",
-    {
-      class: "summary",
-      "data-menu": true,
-      "data-key": `settings:${key}`,
-      "aria-haspopup": "dialog",
-      title: S.settingsHelp(text),
-      onclick: (e: Event) => {
-        const anchor = e.currentTarget as HTMLElement;
-        const open = document.querySelector(".menu.settings-pop");
-        closeMenus();
-        if (open?.getAttribute("data-for") === key) return; // a second click closes it
-        const pop = h(
-          "div",
-          {
-            class: "menu settings-pop",
-            "data-for": key,
-            "data-return": `settings:${key}`,
-            role: "dialog",
-            "aria-label": S.settingsOf(title),
-            style: "top:0;left:0",
-          },
-          h("b", {}, S.settingsOf(title)),
-          list.map(settingControl),
-          limit ? limitControl(limit) : null,
-        );
-        document.body.append(pop);
-        placeInside(pop, anchor.getBoundingClientRect());
-        pop.querySelector<HTMLElement>("input, select")?.focus();
-      },
-    },
-    // one line when it fits; on a narrow box it breaks between two settings, never inside one
-    // (the ✎ goes with the last one, so it never takes a line alone)
-    parts.map((part, i) =>
-      i < parts.length - 1
-        ? h("span", { class: "part" }, `${part} ·`)
-        : h("span", { class: "part" }, part, h("span", { class: "pen", "aria-hidden": "true" }, " ✎")),
-    ),
-  );
+  return h("div", { class: "box-settings" }, list.map(settingControl), limit ? limitControl(limit) : null);
 }
 
 function chips(step: string): HTMLElement {
@@ -1129,9 +1067,12 @@ let perLane = 0;
 /** The arrows that turn, from the end of one lane to the start of the next, with the boxes they join. */
 let turns: { arrow: HTMLElement; from: HTMLElement; to: HTMLElement }[] = [];
 
-/** A box's width: as wide as this when there is room, never narrower than that (then fewer to a lane). */
-const BOX_MIN = 150;
-const BOX_MAX = 190;
+/**
+ * A box's width: the boxes share their lane's width (as wide as there is room for, like the first boxes the
+ * user liked), never narrower than this (then fewer to a lane, the next ones on the next lane).
+ */
+const BOX_MIN = 220;
+const BOX_MAX = 420;
 /** The room an arrow between two boxes takes, its pile of waiting items under it. */
 const ARROW_W = 32;
 

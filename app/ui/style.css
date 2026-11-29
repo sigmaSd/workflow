@@ -444,7 +444,7 @@ code {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 12px;
-  padding: 8px 10px;
+  padding: 10px 12px;
 }
 .lane > .arrow {
   flex: none;
@@ -546,14 +546,15 @@ code {
   margin-top: 6px;
 }
 .box .chip {
-  font-size: 11.5px;
-  padding: 1px 6px;
+  font-size: 12px;
+  padding: 2px 8px;
 }
 /* a box's hint on one line: the whole of it in its tooltip and the ⓘ */
 .hint.line {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere; /* the boxes are wide enough again: the hint wraps rather than being cut */
+}
+.box-settings .setting {
+  margin-top: 8px;
 }
 /* a box's settings in a short line ("Codex Sol (high) · 2 at a time ✎"), broken between two settings on a
    narrow box: a click opens them (.settings-pop) */

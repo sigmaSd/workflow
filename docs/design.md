@@ -200,14 +200,10 @@ hash of the trusted file is kept in the app's settings.
   between. Clicking a count filters the list; a box's ⓘ explains the step (its hint in full first), its
   script button, a small file icon beside the ⓘ titled "Open the script" (when the step runs a file of the
   project), opens that file in the user's editor.
-- **Compact boxes** (the user, 29 Nov 2026: with the inspector open, five step boxes at their old width
-  overflowed sideways): about 150 to 190 px wide, the name and the hint on one line each (cut with an
-  ellipsis, whole in the tooltip and the ⓘ). A box's settings are one summary line, "Codex Sol (high) · 2 at
-  a time ✎", "1 at a time ✎", "30 lives ✎" on the source (a choice by its label, a number with a short unit
-  taken from its label, the step's limit as "N at a time" or "no limit"); on a narrow box it breaks between
-  two settings, never inside one. Clicking it opens the fields themselves in a small popover beside it (the
-  menus' placement, kept inside the window); changes save as they are made, Escape or a click elsewhere
-  closes it (what was typed is saved too) and the focus goes back to the summary.
+- **Box size** (the user, 29 Nov 2026): the boxes share their lane's width, at least 220 px (the size the
+  user liked; a compact 150–190 px version with settings behind a summary line was tried and undone: they
+  preferred the bigger boxes with their fields on them). The name stays on one line (whole in the tooltip);
+  the hint wraps. When they don't fit, the lanes below take the rest.
 - **Lanes, no sideways scrolling**: the boxes are laid out in lanes that fit the content's width, measured
   (`layoutDiagram`, again whenever that width changes: the window resized, the inspector opened or closed):
   one lane when they all fit, otherwise as many to a lane as fit, the next lane going on left to right,

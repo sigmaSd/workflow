@@ -9,7 +9,8 @@
   "main": "dist/app/electron.mjs",
   "scripts": {
     "dev": "vp build && vp pack && electron . --dev",
-    "dist": "vp build && vp pack"
+    "dist": "vp build && vp pack",
+    "install-dev": "node tools/install-dev.ts"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",

@@ -18,6 +18,9 @@ vp install
 vp run dev                      # build, then the app (your real data)
 ```
 
+In the desktop menu, always the latest code: `vp run install-dev` once. Each launch rebuilds the checkout
+(a second or two; a failed build starts the last good one, see `~/.local/state/workflow-dev-build.log`).
+
 Trying things without touching your data: `WORKFLOW_DATA=~/dev/tmp/workflow-scratch` before the command. Live
 page edits in a browser tab: `vp dev`, then open the address it prints.
 

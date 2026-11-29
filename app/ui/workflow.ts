@@ -65,7 +65,7 @@ type Snapshot = {
       about: string;
       outputs: string[];
       retryFrom: string | null;
-      /** It has a script the box can open ("Script"). */
+      /** It has a script the box can open (its script button). */
       script: boolean;
     }[];
     after: { id: string; label: string; hint: string; about: string; script: boolean }[];
@@ -252,9 +252,9 @@ export async function startWorkflow(): Promise<void> {
     if ($("detail").hidden || (t.closest("input, select, textarea") && !$("detail").contains(t))) return;
     closePanel();
   });
-  // the line to the end boxes is measured from the boxes: drawn again whenever the content's width changes
-  // (the window resized, the inspector opened or closed)
-  new ResizeObserver(() => drawConnector()).observe($("content"));
+  // the boxes are laid out in lanes that fit the content's width, and the lines between them measured from
+  // where they are: done again whenever that width changes (the window resized, the inspector opened or closed)
+  new ResizeObserver(() => layoutDiagram()).observe($("content"));
   const { last } = await api<{ last: string | null }>("/api/projects");
   if (last) await open(last);
   else renderEmpty();
@@ -334,8 +334,19 @@ function render(): void {
 
 // ---------------------------------------------------------------------------------------------- project head
 
-function closeMenus(): void {
-  for (const m of document.querySelectorAll(".menu")) m.remove();
+/**
+ * Closes the menus and popovers, but `keep` (an ⓘ opened inside a box's settings leaves them open). A popover
+ * that had the focus (a box's settings) gives it back to what opened it, found by its data-key: the boxes may
+ * have been drawn again meanwhile. The field being edited is left first, so what was typed is saved (its
+ * change event), as when clicking elsewhere.
+ */
+function closeMenus(keep: Element | null = null): void {
+  const active = document.activeElement as HTMLElement | null;
+  const from = active?.closest<HTMLElement>(".menu[data-return]");
+  if (from && from !== keep) active!.blur();
+  for (const m of document.querySelectorAll(".menu")) if (m !== keep) m.remove();
+  if (from && from !== keep)
+    document.querySelector<HTMLElement>(`[data-key="${CSS.escape(from.dataset.return!)}"]`)?.focus();
 }
 
 function menu(anchor: HTMLElement, entries: ([string, () => void] | null)[]): void {
@@ -572,8 +583,11 @@ function renderTrust(): void {
 
 // ---------------------------------------------------------------------------------------------- diagram
 
-/** A small ⓘ that shows a longer explanation in a popover: the boxes stay short, the details are a click away. */
-function about(text: string | undefined, title: string): HTMLElement | null {
+/**
+ * A small ⓘ that shows a longer explanation in a popover: the boxes stay short, the details are a click away.
+ * A box's hint, cut to one line on the box, heads it in full.
+ */
+function about(text: string | undefined, title: string, hint = ""): HTMLElement | null {
   if (!text) return null;
   return h(
     "button",
@@ -587,13 +601,14 @@ function about(text: string | undefined, title: string): HTMLElement | null {
         e.stopPropagation();
         const anchor = e.currentTarget as HTMLElement;
         const open = document.querySelector(".menu.about-pop");
-        closeMenus();
+        closeMenus(anchor.closest(".menu")); // inside a box's settings: they stay open under it
         if (open?.getAttribute("data-for") === title) return; // a second click closes it
         const r = anchor.getBoundingClientRect();
         const pop = h(
           "div",
           { class: "menu about-pop", "data-for": title, role: "dialog", style: "top:0;left:0" },
           h("b", {}, title),
+          hint ? h("div", { class: "muted" }, hint) : null,
           text.split(/\n{2,}/).map((para) => h("p", {}, para)),
         );
         document.body.append(pop);
@@ -604,13 +619,14 @@ function about(text: string | undefined, title: string): HTMLElement | null {
   );
 }
 
-/** "N at a time" on a step's box: how many items may be at that step at once (empty: no limit). */
+/** "At a time" in a step's settings: how many items may be at that step at once (empty: no limit). */
 function limitControl(step: string): HTMLElement {
   const p = snap!.project;
   const value = snap!.settings.atATime[step];
   return h(
     "label",
     { class: "setting", title: S.atATimeHelp },
+    h("span", {}, S.atATimeField),
     h("input", {
       type: "number",
       min: 1,
@@ -624,7 +640,6 @@ function limitControl(step: string): HTMLElement {
         );
       },
     }),
-    h("span", {}, S.atATime),
   );
 }
 
@@ -661,6 +676,79 @@ function settingControl(s: Setting): HTMLElement {
     });
   const text = (s as Setting & { about?: string }).about;
   return h("label", { class: "setting" }, h("span", {}, s.label, about(text, s.label)), input);
+}
+
+/** Words before a number setting's unit in its label ("Max pages" → pages), dropped from the summary. */
+const UNIT_FILLER = new Set(["max", "maximum", "min", "minimum", "number", "of", "how", "many", "the"]);
+
+/**
+ * A setting in a few words, for its box's summary line: a choice by its label, a number with a short unit
+ * taken from the setting's label ("Lives to look at": 30 lives), a switch or a text with its label.
+ */
+function settingSummary(s: Setting): string {
+  const value = snap!.settings.values[s.id];
+  if (s.kind === "choice") return String(value);
+  if (s.kind === "toggle") return value === true ? S.settingOn(s.label) : S.settingOff(s.label);
+  if (s.kind === "text") return `${s.label}: ${String(value ?? "") || "—"}`;
+  const words = s.label.toLowerCase().split(/\s+/);
+  // kept as it is: cutting an "s" for 1 goes wrong as often as not (lives → live)
+  const unit = words.find((w) => w && !UNIT_FILLER.has(w)) ?? "";
+  return `${String(value)} ${unit}`.trim();
+}
+
+/**
+ * A box's settings behind one short line ("Codex Sol (high) · 2 at a time ✎"): the boxes stay narrow, and a
+ * click opens the fields themselves in a small popover beside it. Changes save as they are made; Escape or a
+ * click elsewhere closes it. `limit`: the step whose "at a time" is among them.
+ */
+function settingsLine(key: string, title: string, list: Setting[], limit: string | null): HTMLElement | null {
+  if (!list.length && !limit) return null;
+  const parts = list.map(settingSummary);
+  if (limit) {
+    const n = snap!.settings.atATime[limit];
+    parts.push(n === null ? S.noLimit : S.nAtATime(n));
+  }
+  const text = parts.join(" · ");
+  return h(
+    "button",
+    {
+      class: "summary",
+      "data-menu": true,
+      "data-key": `settings:${key}`,
+      "aria-haspopup": "dialog",
+      title: S.settingsHelp(text),
+      onclick: (e: Event) => {
+        const anchor = e.currentTarget as HTMLElement;
+        const open = document.querySelector(".menu.settings-pop");
+        closeMenus();
+        if (open?.getAttribute("data-for") === key) return; // a second click closes it
+        const pop = h(
+          "div",
+          {
+            class: "menu settings-pop",
+            "data-for": key,
+            "data-return": `settings:${key}`,
+            role: "dialog",
+            "aria-label": S.settingsOf(title),
+            style: "top:0;left:0",
+          },
+          h("b", {}, S.settingsOf(title)),
+          list.map(settingControl),
+          limit ? limitControl(limit) : null,
+        );
+        document.body.append(pop);
+        placeInside(pop, anchor.getBoundingClientRect());
+        pop.querySelector<HTMLElement>("input, select")?.focus();
+      },
+    },
+    // one line when it fits; on a narrow box it breaks between two settings, never inside one
+    // (the ✎ goes with the last one, so it never takes a line alone)
+    parts.map((part, i) =>
+      i < parts.length - 1
+        ? h("span", { class: "part" }, `${part} ·`)
+        : h("span", { class: "part" }, part, h("span", { class: "pen", "aria-hidden": "true" }, " ✎")),
+    ),
+  );
 }
 
 function chips(step: string): HTMLElement {
@@ -747,22 +835,57 @@ function boxError(st: StepState): HTMLElement | null {
   );
 }
 
-/** "Script" beside a box's ⓘ, when its step runs a file of the project: opens it in the user's editor. */
-function scriptLink(step: string, has: boolean): HTMLElement | null {
-  return has
-    ? h(
-        "button",
-        {
-          class: "script-link",
-          title: S.scriptHelp,
-          onclick: (e: Event) => {
-            e.stopPropagation();
-            void openFile(step);
-          },
-        },
-        S.script,
-      )
-    : null;
+/**
+ * A small file icon beside a box's ⓘ, when its step runs a file of the project: opens it in the user's
+ * editor. An icon rather than the word "Script", which took a line of its own on a narrow box.
+ */
+function scriptButton(step: string, has: boolean): HTMLElement | null {
+  if (!has) return null;
+  const icon = document.createElementNS(SVG, "svg");
+  icon.setAttribute("viewBox", "0 0 16 16");
+  icon.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(SVG, "path");
+  // a page with a folded corner and </> on it
+  path.setAttribute("d", "M3.5 1.5h6l3 3v10h-9z M9.5 1.5v3h3 M7 8 5.5 9.75 7 11.5 M9 8l1.5 1.75L9 11.5");
+  icon.append(path);
+  return h(
+    "button",
+    {
+      class: "script",
+      title: S.scriptHelp,
+      "aria-label": S.scriptHelp,
+      onclick: (e: Event) => {
+        e.stopPropagation();
+        void openFile(step);
+      },
+    },
+    icon,
+  );
+}
+
+/**
+ * A box's first line: its name (cut with an ellipsis when long, whole in the tooltip), its ⓘ (the hint in
+ * full, then the explanation), the script button, and how it last ended for a box that runs once.
+ */
+function boxHead(
+  label: string,
+  info: { about: string; hint: string; script: boolean },
+  step: string,
+  status: StepStatus | null,
+): HTMLElement {
+  return h(
+    "div",
+    { class: "box-head" },
+    h("b", { class: "box-name", title: label }, label),
+    about(info.about, label, info.hint),
+    scriptButton(step, info.script),
+    status && status !== "todo" ? pill(status) : null,
+  );
+}
+
+/** A box's hint on one line (cut with an ellipsis): the whole of it in its tooltip and the ⓘ. */
+function boxHint(text: string): HTMLElement | null {
+  return text ? h("div", { class: "hint line", title: text }, text) : null;
 }
 
 /** "Log" on a box that runs once: its last run's log, in the inspector (following it if it runs). */
@@ -858,13 +981,8 @@ function renderDiagram(force = true): void {
       h(
         "div",
         boxAttrs("box find", { step: "find" }, "find", f.status),
-        h(
-          "div",
-          { class: "box-head" },
-          h("b", {}, p.find.label, about(p.find.about, p.find.label), scriptLink("find", p.find.script)),
-          f.status !== "todo" ? pill(f.status) : null,
-        ),
-        p.find.hint ? h("div", { class: "hint" }, p.find.hint) : null,
+        boxHead(p.find.label, p.find, "find", f.status),
+        boxHint(p.find.hint),
         f.note ? h("div", { class: "note box-note", dir: "auto", title: f.note }, f.note) : null,
         boxError(f),
         h(
@@ -888,7 +1006,7 @@ function renderDiagram(force = true): void {
             : null,
           boxLog("find", f),
         ),
-        free.map(settingControl),
+        settingsLine("find", p.find.label, free, null),
       ),
       arrow(p.steps[0].id),
     );
@@ -903,25 +1021,25 @@ function renderDiagram(force = true): void {
         "div",
         boxAttrs("box", { step: s.id }, s.id, tint),
         mixBar(s.id),
-        h(
-          "div",
-          { class: "box-head" },
-          h("b", {}, s.label, about(s.about, s.label), scriptLink(s.id, s.script)),
-        ),
+        boxHead(s.label, s, s.id, null),
         !p.find && i === 0 && (state.run?.queued[s.id] ?? 0) > 0
-          ? h("div", { class: "hint" }, S.waitingTurn(state.run!.queued[s.id], noun(state.run!.queued[s.id])))
+          ? boxHint(S.waitingTurn(state.run!.queued[s.id], noun(state.run!.queued[s.id])))
           : null,
-        s.hint ? h("div", { class: "hint" }, s.hint) : null,
+        boxHint(s.hint),
         chips(s.id),
-        p.settings.filter((x) => x.step === s.id).map(settingControl),
-        limitControl(s.id),
+        settingsLine(
+          s.id,
+          s.label,
+          p.settings.filter((x) => x.step === s.id),
+          s.id,
+        ),
         strip(s.id),
       ),
     );
     if (i < p.steps.length - 1) boxes.push(arrow(p.steps[i + 1].id));
   });
-  // the end steps: boxes like the others (they only differ in running once, at the end of a run), in a
-  // second row joined to the last step by a line (drawConnector)
+  // the end steps: boxes like the others (they only differ in running once, at the end of a run), in lanes
+  // of their own under the steps, joined to the last step by a line (drawConnectors)
   const after: HTMLElement[] = [];
   p.after.forEach((a, i) => {
     const st = state.after[a.id];
@@ -934,13 +1052,8 @@ function renderDiagram(force = true): void {
         "div",
         // Auto off: plain, whatever it did last
         boxAttrs("box after", { after: a.id }, a.id, on ? st.status : null),
-        h(
-          "div",
-          { class: "box-head" },
-          h("b", {}, a.label, about(a.about, a.label), scriptLink(a.id, a.script)),
-          st.status !== "todo" ? pill(st.status) : null,
-        ),
-        a.hint ? h("div", { class: "hint" }, a.hint) : null,
+        boxHead(a.label, a, a.id, st.status),
+        boxHint(a.hint),
         st.note ? h("div", { class: "note box-note", dir: "auto", title: st.note }, st.note) : null,
         boxError(st),
         h(
@@ -949,7 +1062,12 @@ function renderDiagram(force = true): void {
           st.at ? h("span", { class: "hint" }, S.ago(Date.now() - st.at)) : null,
           boxLog(a.id, st),
         ),
-        p.settings.filter((x) => x.step === a.id).map(settingControl),
+        settingsLine(
+          a.id,
+          a.label,
+          p.settings.filter((x) => x.step === a.id),
+          null,
+        ),
         queued
           ? h(
               "div",
@@ -969,60 +1087,153 @@ function renderDiagram(force = true): void {
       ),
     );
   });
+  flowUnits = after.length ? [boxes, after] : [boxes];
+  perLane = 0; // new boxes: laid out afresh
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("class", "connector");
+  svg.setAttribute("aria-hidden", "true");
+  // what had the focus in the diagram gets it back (found by its data-key: a box's settings line after its
+  // popover closed, while the save brings a new snapshot)
+  const el = $("diagram");
+  const focused = el.contains(document.activeElement)
+    ? ((document.activeElement as HTMLElement).dataset.key ?? null)
+    : null;
   put(
-    $("diagram"),
+    el,
     projectHead(),
     h(
       "div",
       { class: "flows" },
-      h("div", { class: "flow" }, boxes),
+      // the lines between lanes, under the boxes (drawConnectors)
+      svg,
+      h("div", { class: "flow" }),
       after.length
         ? [
-            h("div", { class: "flow then" }, after),
-            // drawn once the boxes are placed (drawConnector): from the last step down into the first end box
-            document.createElementNS(SVG, "svg"),
+            h("div", { class: "flow then" }),
             h("span", { class: "then-label" }, S.thenLabel, about(S.thenAbout(noun(2)), S.thenLabel)),
           ]
         : null,
     ),
   );
-  drawConnector();
+  layoutDiagram();
+  if (focused && !el.contains(document.activeElement))
+    el.querySelector<HTMLElement>(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+}
+
+// ---------------------------------------------------------------------------------------------- lanes
+
+/** The diagram's flows as built (boxes, with the arrows between them): the steps, then the end steps. */
+let flowUnits: HTMLElement[][] = [];
+/** How many boxes a lane holds as the flows are laid out now (0: not laid out yet). */
+let perLane = 0;
+/** The arrows that turn, from the end of one lane to the start of the next, with the boxes they join. */
+let turns: { arrow: HTMLElement; from: HTMLElement; to: HTMLElement }[] = [];
+
+/** A box's width: as wide as this when there is room, never narrower than that (then fewer to a lane). */
+const BOX_MIN = 150;
+const BOX_MAX = 190;
+/** The room an arrow between two boxes takes, its pile of waiting items under it. */
+const ARROW_W = 32;
+
+/**
+ * Lays the boxes out in lanes that fit the content's width, with no sideways overflow: one lane when they
+ * all fit, otherwise as many to a lane as fit, the next lane going on left to right, joined by an arrow
+ * that turns down from the end of one lane back to the start of the next (one box per lane on a very
+ * narrow content: straight down). The end steps are laid out the same way, under the steps. All boxes take
+ * one width, so the lanes line up. Run with every diagram and whenever the content's width changes (the
+ * window resized, the inspector opened or closed): the boxes move to other lanes only when the number that
+ * fits changed, and the lines are drawn again from where the boxes now are.
+ */
+function layoutDiagram(): void {
+  const flows = document.querySelector<HTMLElement>(".flows");
+  const width = flows?.clientWidth ?? 0;
+  if (!flows || !width) return; // not shown (a narrow window's inspector covers it): laid out when it is
+  const most = Math.max(...flowUnits.map((units) => units.filter(isBox).length));
+  const n = Math.max(1, Math.min(most, Math.floor((width + ARROW_W) / (BOX_MIN + ARROW_W))));
+  flows.style.setProperty("--box-w", `${Math.min(BOX_MAX, Math.floor((width - (n - 1) * ARROW_W) / n))}px`);
+  flows.style.setProperty("--arrow-w", `${ARROW_W}px`);
+  if (n !== perLane) {
+    perLane = n;
+    turns = [];
+    const els = flows.querySelectorAll<HTMLElement>(":scope > .flow");
+    flowUnits.forEach((units, i) => arrange(els[i], units, n, flows));
+  }
+  drawConnectors(flows);
+}
+
+const isBox = (el: HTMLElement) => el.classList.contains("box");
+
+/**
+ * Puts a flow's boxes in lanes of `n`. An arrow before a box that starts a lane is the turn: it leaves the
+ * lanes (only its pile of waiting items shows, placed by drawConnectors beside the line into that box).
+ */
+function arrange(flow: HTMLElement, units: HTMLElement[], n: number, flows: HTMLElement): void {
+  const lanes: HTMLElement[] = [];
+  let count = 0;
+  units.forEach((unit, i) => {
+    if (isBox(unit)) {
+      if (!lanes.length || count === n) {
+        lanes.push(h("div", { class: "lane" }));
+        count = 0;
+      }
+      lanes.at(-1)!.append(unit);
+      count++;
+      return;
+    }
+    const turn = count === n;
+    unit.classList.toggle("turn", turn);
+    if (!turn) return lanes.at(-1)!.append(unit);
+    flows.append(unit);
+    turns.push({ arrow: unit, from: units[i - 1], to: units[i + 1] });
+  });
+  flow.replaceChildren(...lanes);
 }
 
 /**
- * The line from the last step's box down into the first end box, labelled "once at the end": the second
- * row reads as the second half of the same pipeline. Measured from the boxes as placed, so it is drawn again
- * with every diagram and when the window is resized; the end boxes take the step boxes' width.
+ * The lines measured from the boxes as placed: each turn, from the bottom of a lane's last box back to the
+ * top of the next lane's first one (its pile of waiting items beside the line, just above that box), and
+ * the line labelled "once at the end" from the last step down into the first end box, so the end steps read
+ * as the second half of the same pipeline.
  */
-function drawConnector(): void {
-  const flows = document.querySelector<HTMLElement>(".flows");
-  const svg = flows?.querySelector("svg");
-  const label = flows?.querySelector<HTMLElement>(".then-label");
-  const steps = flows?.querySelectorAll<HTMLElement>(".flow:not(.then) .box[data-step]:not(.find)");
-  const first = flows?.querySelector<HTMLElement>(".box.after");
-  if (!flows || !svg || !label || !steps?.length || !first) return;
-  flows.style.setProperty("--step-w", `${steps[0].offsetWidth}px`);
+function drawConnectors(flows: HTMLElement): void {
+  const svg = flows.querySelector(":scope > svg");
+  if (!svg) return;
   const box = flows.getBoundingClientRect();
-  const a = steps[steps.length - 1].getBoundingClientRect();
-  const b = first.getBoundingClientRect();
+  const lines: string[] = [];
+  for (const t of turns) {
+    const line = elbow(t.from.getBoundingClientRect(), t.to.getBoundingClientRect(), box);
+    lines.push(line.d);
+    t.arrow.style.left = `${line.x2 + 6}px`;
+    t.arrow.style.top = `${line.y2 - 3}px`;
+  }
+  const label = flows.querySelector<HTMLElement>(".then-label");
+  const last = flowUnits[0]?.filter(isBox).at(-1);
+  const first = flowUnits[1]?.[0];
+  if (label && last && first) {
+    const line = elbow(last.getBoundingClientRect(), first.getBoundingClientRect(), box);
+    lines.push(line.d);
+    label.style.left = `${(line.x1 + line.x2) / 2}px`;
+    label.style.top = `${line.mid}px`;
+  }
+  const path = document.createElementNS(SVG, "path");
+  path.setAttribute("d", lines.join(" "));
+  svg.replaceChildren(path);
+}
+
+/**
+ * A line from the bottom of box `a` into the top of box `b` below it, in `box`'s coordinates: down, along
+ * the gap between them (rounded corners), down again, an arrowhead. Straight down when one is above the other.
+ */
+function elbow(a: DOMRect, b: DOMRect, box: DOMRect) {
   const x1 = a.left + a.width / 2 - box.left;
   const x2 = b.left + b.width / 2 - box.left;
   const y1 = a.bottom - box.top + 2;
-  const mid = (a.bottom + b.top) / 2 - box.top;
   const y2 = b.top - box.top - 2;
-  const r = Math.min(8, Math.abs(x1 - x2) / 2, (y2 - y1) / 2);
+  const mid = (a.bottom + b.top) / 2 - box.top;
+  const r = Math.max(0, Math.min(8, Math.abs(x1 - x2) / 2, (y2 - y1) / 2));
   const dir = x2 < x1 ? -1 : 1;
-  // down from the last step, along the gap (rounded corners), down into the first end box, an arrowhead
-  const path = document.createElementNS(SVG, "path");
-  path.setAttribute(
-    "d",
-    `M${x1},${y1} V${mid - r} Q${x1},${mid} ${x1 + dir * r},${mid} H${x2 - dir * r} Q${x2},${mid} ${x2},${mid + r} V${y2} M${x2 - 4},${y2 - 5} L${x2},${y2} L${x2 + 4},${y2 - 5}`,
-  );
-  svg.setAttribute("class", "connector");
-  svg.setAttribute("aria-hidden", "true");
-  svg.replaceChildren(path);
-  label.style.left = `${(x1 + x2) / 2}px`;
-  label.style.top = `${mid}px`;
+  const d = `M${x1},${y1} V${mid - r} Q${x1},${mid} ${x1 + dir * r},${mid} H${x2 - dir * r} Q${x2},${mid} ${x2},${mid + r} V${y2} M${x2 - 4},${y2 - 5} L${x2},${y2} L${x2 + 4},${y2 - 5}`;
+  return { d, x1, x2, y2, mid };
 }
 
 const SVG = "http://www.w3.org/2000/svg";

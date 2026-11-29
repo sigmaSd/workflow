@@ -45,7 +45,7 @@ Decided with the user (29 Nov 2026):
       "run": "node pipeline/fetch.ts {id}",
       "done": "work/{id}/meta.json",             // exists = this step is done for the item
       "outputs": [{ "label": "Details", "file": "work/{id}/meta.json" }],
-      // optional: the file "Script" on its box opens; without it, found in "run" (below)
+      // optional: the file its box's script button opens; without it, found in "run" (below)
       "script": "pipeline/fetch.ts"
     }
     // …
@@ -84,12 +84,13 @@ Decided with the user (29 Nov 2026):
   a long batch.
 - A step may say `"retryFrom": "<earlier step>"`: when it failed, a retry starts there (a check of a model's
   reply fails the same way until the reply is made again).
-- A step's **script** (the find step's and end steps' too) is what "Script" on its box opens, in the user's
-  default app for that file: `"script"` when workflow.json gives one, otherwise the file its command runs, if
-  it names one in the project: in each part of the command (split at `;`, `&&`, `||`, `|`), the command itself
-  when it is a file (`scripts/extract.sh {id}`), or the first file given to a program that runs files (`node
-  pipeline/fetch.ts {id}`, `uv run x.py`). Any other program ends the search: `touch built` or `git add data`
-  name files that aren't scripts, `pnpm -s build` names none. Only regular files inside the project.
+- A step's **script** (the find step's and end steps' too) is what the script button on its box opens, in the
+  user's default app for that file: `"script"` when workflow.json gives one, otherwise the file its command
+  runs, if it names one in the project: in each part of the command (split at `;`, `&&`, `||`, `|`), the
+  command itself when it is a file (`scripts/extract.sh {id}`), or the first file given to a program that runs
+  files (`node pipeline/fetch.ts {id}`, `uv run x.py`). Any other program ends the search: `touch built` or
+  `git add data` name files that aren't scripts, `pnpm -s build` names none. Only regular files inside the
+  project.
 - Setting kinds: `choices` (each sets env vars), `number` (`{ "env": "X", "min", "max" }`), `toggle`,
   `text`. How many items at once is set per step (`atATime`, below).
 
@@ -196,8 +197,25 @@ hash of the trusted file is kept in the app's settings.
   folder…, Open workflow.json), and ▶ Start beside it (the same for every workflow). Running a subset is in
   the items list: "Run these N" for a filter, "Run the N selected" for ticked ones.
 - **The diagram**: one box per step with its counts (done, running, waiting, failed, to do), arrows
-  between. Clicking a count filters the list; a box's ⓘ explains the step, its "Script" (when the step runs a
-  file of the project) opens that file in the user's editor.
+  between. Clicking a count filters the list; a box's ⓘ explains the step (its hint in full first), its
+  script button, a small file icon beside the ⓘ titled "Open the script" (when the step runs a file of the
+  project), opens that file in the user's editor.
+- **Compact boxes** (the user, 29 Nov 2026: with the inspector open, five step boxes at their old width
+  overflowed sideways): about 150 to 190 px wide, the name and the hint on one line each (cut with an
+  ellipsis, whole in the tooltip and the ⓘ). A box's settings are one summary line, "Codex Sol (high) · 2 at
+  a time ✎", "1 at a time ✎", "30 lives ✎" on the source (a choice by its label, a number with a short unit
+  taken from its label, the step's limit as "N at a time" or "no limit"); on a narrow box it breaks between
+  two settings, never inside one. Clicking it opens the fields themselves in a small popover beside it (the
+  menus' placement, kept inside the window); changes save as they are made, Escape or a click elsewhere
+  closes it (what was typed is saved too) and the focus goes back to the summary.
+- **Lanes, no sideways scrolling**: the boxes are laid out in lanes that fit the content's width, measured
+  (`layoutDiagram`, again whenever that width changes: the window resized, the inspector opened or closed):
+  one lane when they all fit, otherwise as many to a lane as fit, the next lane going on left to right,
+  joined by a line that turns down from the bottom of a lane's last box, back along the gap, into the top of
+  the next lane's first box; on a very narrow content (from about 360 px) one box per lane, joined by
+  straight down arrows. All boxes take one width, so the lanes line up. The lines are an SVG under the
+  boxes, in the theme's line colour. The pile of items waiting their turn for a step sits under its arrow,
+  or, when that arrow is a turning line, just above the step's box, beside the line into it.
 - **Boxes show how they stand as colour**, not only a pill (CSS variables and color-mix, light and dark):
   - a step's box has a thin bar across its top, split in proportion by its counts (done green, out of date
     purple, running teal, waiting amber, failed red, to do grey); when every item is done there, the whole
@@ -208,8 +226,9 @@ hash of the trusted file is kept in the app's settings.
 - **The source's box** shows its last result: its note (when its command reported one) and "N new", the
   ids it found then (minus those set aside), a link that filters the list to them (removable like the
   others).
-- **The end steps** (commit, build, publish) are boxes like the steps, in a second row: arrows between them,
-  joined to the last step by a line labelled "once at the end" (its ⓘ says why). The only differences, one
+- **The end steps** (commit, build, publish) are boxes like the steps, in lanes of their own under the
+  steps (wrapping the same way): arrows between them, joined to the last step by a line labelled "once at
+  the end" (its ⓘ says why). The only differences, one
   switch, one button and one status line, each with a fixed wording (the user, 29 Nov 2026: a label that
   flipped with the state, a button that changed name and a third "queued" wording were confusing):
   - **Auto**, a small toggle switch (its tooltip: on, it runs at the end of every run in which items went
@@ -218,7 +237,8 @@ hash of the trusted file is kept in the app's settings.
     run to do it after its items, and the box then says **"Runs after this batch"** with **Cancel**
     (Runner, above). A run from a terminal or the timer can't be asked: Run is disabled, its tooltip says
     why.
-- **Items** list: id, title, a dot per step, the last error or note; filters (all, unfinished, failed,
+- **Items** list: id, title, a dot per step, the last error or note (cut short before the title is, and no
+  "2 min ago" column on a narrow content: no row wider than the content); filters (all, unfinished, failed,
   waiting, running, out of date, set aside with its count, and a box's count or the source's "new"),
   multi-select for "Run the N selected" and "Set aside".
 - **The inspector**: a panel on the right, the full height of the window below the title bar, that
@@ -233,10 +253,14 @@ hash of the trusted file is kept in the app's settings.
     Enter can go row to row), and back to what opened it when it closes (found again by a `data-key`: the
     list and the boxes are redrawn meanwhile). Rows are reachable with Tab and open with Enter or Space;
     the list keeps the focus on the same row across its live redraws.
-  - Motion: the dots fly over the whole window from the boxes' measured places, so the line to the end
-    boxes is drawn again whenever the content's width changes (a ResizeObserver), a dot flies only between
+  - Motion: the dots fly over the whole window from the boxes' measured places, so the lanes are laid out
+    and their lines drawn again whenever the content's width changes (a ResizeObserver); a dot to a box in
+    a lane below follows the line there (down, along the gap, down into the box). A dot flies only between
     boxes in sight in the content (not scrolled away, not hidden behind a full-width inspector), and dots in
     flight go when the inspector opens or closes (their boxes moved).
+  - The content's sections are at most 1400 px wide, centred: by their own width, not the content's
+    padding (a percentage there is of the window's width, and squeezed the diagram with the inspector
+    open on a wide window).
 - **An item in the inspector**: the trail, step by step: status, when, how long, its outputs shown
   inline (JSON pretty-printed, text as is), buttons Run from here / Only this step. Where the item stopped
   (failed or waiting), a "What now?" row: Run from here (or "Run again from <step>" when the step says

@@ -110,12 +110,22 @@ function fly(from: string, to: string, kind: "on" | "out" | "wait", titles: stri
       { transform: `translate(${x}px, ${a.bottom - 6}px)`, opacity: 0 },
     ];
   } else if (b.top > a.bottom) {
-    // down to the steps at the end (the row below): from the box's bottom to the end box's top
+    // to a box in a lane below (the diagram wraps to fit, or the steps at the end): along the line drawn
+    // there, down from the box's bottom, along the gap under its lane, down into the other box's top
+    const x1 = a.left + a.width / 2 - 5;
+    const x2 = b.left + b.width / 2 - 5;
+    const gap = a.bottom + Math.min(20, (b.top - a.bottom) / 2) - 5;
+    const legs = [Math.max(0, gap - a.bottom), Math.abs(x2 - x1), Math.max(0, b.top - gap)];
+    const total = legs[0] + legs[1] + legs[2] || 1;
+    // the trip between leaving one box and entering the other, in proportion to each leg's length
+    const at = (d: number) => 0.1 + (0.8 * d) / total;
     frames = [
-      { transform: `translate(${a.left + a.width / 2}px, ${a.bottom - 6}px)`, opacity: 0.4 },
-      { transform: `translate(${a.left + a.width / 2}px, ${a.bottom + 8}px)`, opacity: 1, offset: 0.2 },
-      { transform: `translate(${b.left + b.width / 2}px, ${b.top - 4}px)`, opacity: 1, offset: 0.85 },
-      { transform: `translate(${b.left + b.width / 2}px, ${b.top + 8}px)`, opacity: 0 },
+      { transform: `translate(${x1}px, ${a.bottom - 6}px)`, opacity: 0.4 },
+      { transform: `translate(${x1}px, ${a.bottom + 4}px)`, opacity: 1, offset: 0.1 },
+      { transform: `translate(${x1}px, ${gap}px)`, offset: at(legs[0]) },
+      { transform: `translate(${x2}px, ${gap}px)`, offset: at(legs[0] + legs[1]) },
+      { transform: `translate(${x2}px, ${b.top - 4}px)`, opacity: 1, offset: 0.9 },
+      { transform: `translate(${x2}px, ${b.top + 8}px)`, opacity: 0 },
     ];
   } else {
     // along the arrow: out of one box's right side into the next's left

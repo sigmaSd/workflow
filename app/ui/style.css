@@ -169,7 +169,13 @@ main {
   flex: 1 1 0;
   min-width: 0;
   outline: none; /* focusable only to take the focus back when the inspector closes */
-  padding: 16px max(20px, calc((100% - 1400px) / 2)) 32px; /* wide content centred, the whole width scrolls */
+  padding: 16px 20px 32px;
+}
+/* wide content centred. Not with the padding: a percentage there is of the window's width, not the
+   content's, and squeezed the diagram once the inspector took its share */
+.content > * {
+  max-width: 1400px;
+  margin-inline: auto;
 }
 /* ---------------------------------------------------------------- Workflow: diagram, items, inspector */
 
@@ -414,36 +420,40 @@ code {
 .setting input[type="number"] {
   width: 64px;
 }
-.flow {
-  display: flex;
-  align-items: stretch;
-  gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: none;
-  padding-bottom: 4px;
-}
-.box {
-  flex: 1 1 0;
-  min-width: 170px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 10px 12px;
-}
-.box.find {
-  flex: 0 1 auto;
-  min-width: 150px;
-}
-/* the end steps: boxes like the step boxes (the step boxes' width, measured by drawConnector), one height
-   along their row, their switch and Run now at the bottom. They only differ in running once, at the end */
+/* The boxes in lanes that fit the content's width (layoutDiagram): one width for all (--box-w), so the lanes
+   line up; the arrows between them in a lane take --arrow-w; between two lanes, room for the line that turns
+   from the end of one to the start of the next, and the pile of waiting items beside it. Nothing wider than
+   the content: no sideways scrolling */
 .flows {
   position: relative;
 }
+.flow {
+  display: flex;
+  flex-direction: column;
+  row-gap: 40px;
+  padding-bottom: 4px;
+}
+.lane {
+  display: flex;
+  align-items: stretch; /* one height along a lane */
+}
+.box {
+  flex: none;
+  width: var(--box-w, 180px);
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 8px 10px;
+}
+.lane > .arrow {
+  flex: none;
+  width: var(--arrow-w, 32px);
+}
+/* the end steps: boxes like the step boxes, their switch and Run at the bottom. They only differ in running
+   once, at the end */
 .flow.then {
   margin-top: 44px; /* room for the line from the last step, and its label */
-}
-.flow.then .box {
-  flex: 0 1 var(--step-w, 220px);
 }
 .box.find,
 .box.after {
@@ -505,8 +515,24 @@ code {
 .box-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  justify-content: space-between;
+  gap: 2px;
+  min-width: 0;
+}
+/* a box's name on one line, its whole text in the tooltip; the ⓘ and script button stay beside it */
+.box-head .box-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.box-head .pill {
+  margin-inline-start: auto;
+  padding: 2px 5px;
+  font-size: 11px;
+}
+.box-head button.about {
+  flex: none;
+  padding-inline: 4px 0;
 }
 .hint {
   color: var(--muted);
@@ -516,18 +542,91 @@ code {
 .counts {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 8px;
+  gap: 3px;
+  margin-top: 6px;
+}
+.box .chip {
+  font-size: 11.5px;
+  padding: 1px 6px;
+}
+/* a box's hint on one line: the whole of it in its tooltip and the ⓘ */
+.hint.line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* a box's settings in a short line ("Codex Sol (high) · 2 at a time ✎"), broken between two settings on a
+   narrow box: a click opens them (.settings-pop) */
+button.summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 4px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border-color: transparent;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  font-size: 12px;
+  text-align: start;
+}
+button.summary .part {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button.summary .pen {
+  color: var(--muted);
+}
+button.summary:hover:not(:disabled) {
+  border-color: var(--line);
+  background: var(--hover);
+}
+.menu.settings-pop {
+  min-width: 0;
+  width: 280px;
+  padding: 10px 12px 12px;
+}
+.settings-pop > b {
+  display: block;
+  font-size: 13px;
+}
+.settings-pop .setting {
+  justify-content: space-between;
+  flex-wrap: nowrap;
+}
+.settings-pop .setting > span {
+  flex: none;
+}
+.settings-pop .setting select {
+  flex: 0 1 auto;
+}
+.menu .setting button.about {
+  display: inline;
+  width: auto;
+  padding: 0 0 0 5px;
 }
 .arrow {
   align-self: center;
   color: var(--muted);
   font-size: 18px;
 }
+/* an arrow that turns between two lanes is the line drawn there (drawConnectors): only its pile shows, just
+   above the box the line goes into, beside the line */
+.arrow.turn {
+  position: absolute;
+  transform: translateY(-100%);
+  line-height: 1;
+}
+.arrow.turn .arrow-glyph {
+  display: none;
+}
 
 /* run bar */
 .runbar {
-  margin: 16px 0;
+  margin-block: 16px;
   background: var(--accent-soft);
   border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
   border-radius: 12px;
@@ -559,6 +658,7 @@ code {
 /* the items, the whole width of the content under the diagram */
 .items {
   margin-top: 16px;
+  container: items / inline-size;
 }
 .items-head {
   display: flex;
@@ -589,7 +689,8 @@ code {
 }
 .row {
   display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr) auto 92px;
+  /* where it stands gives way before the title does: on a narrow content neither pushes the row sideways */
+  grid-template-columns: auto auto minmax(96px, 1fr) minmax(0, max-content) 92px;
   gap: 10px;
   align-items: center;
   padding: 7px 10px;
@@ -628,6 +729,17 @@ code {
 .where {
   font-size: 12.5px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* a narrow content (a small window): no "2 min ago" column */
+@container items (max-width: 520px) {
+  .row {
+    grid-template-columns: auto auto minmax(96px, 1fr) minmax(0, max-content);
+  }
+  .row .when {
+    display: none;
+  }
 }
 .when {
   font-size: 12px;
@@ -749,10 +861,7 @@ pre.error.small {
   user-select: none;
 }
 
-/* boxes share the width: a long dropdown or label wraps instead of widening its box past the window */
-.box {
-  min-width: 150px;
-}
+/* a long dropdown or label wraps instead of widening its popover past the window */
 .setting {
   flex-wrap: wrap;
 }
@@ -1092,6 +1201,10 @@ button.primary:disabled {
 .box-foot .hint {
   margin: 0;
 }
+.box-foot button.link {
+  padding: 0;
+  font-size: 12px;
+}
 button.link.on {
   text-decoration: underline;
   font-weight: 600;
@@ -1100,24 +1213,33 @@ button.link.found {
   font-size: 12px;
   padding: 0;
 }
-/* "Script" beside the ⓘ: opens the step's file in the user's editor */
-button.script-link {
+/* the script button beside the ⓘ: opens the step's file in the user's editor */
+button.script {
+  flex: none;
+  display: inline-flex;
   border: none;
   background: none;
-  padding: 0 0 0 6px;
+  padding: 1px 2px;
   color: var(--muted);
-  font-size: 11.5px;
-  font-weight: 400;
 }
-button.script-link:hover {
+button.script svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+button.script:hover:not(:disabled) {
   color: var(--accent);
   background: none;
-  text-decoration: underline;
 }
 
-/* the run bar's Stop, at the end of its heading */
+/* the run bar's Stop, at the end of its heading (which wraps on a narrow content rather than squeezing) */
 .runbar-head {
   align-items: center;
+  flex-wrap: wrap;
 }
 .runbar .stop {
   margin-inline-start: 10px;

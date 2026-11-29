@@ -43,7 +43,7 @@ export const S = {
   find: "Find",
   thenLabel: "once at the end",
   thenAbout: (items: string) =>
-    `These run once per run, after the ${items}, not once for each: they act on all of them together (saving, building, publishing).\n\nThose on Auto run only when at least one of the ${items} went through the last step in that run, so redoing an earlier step alone doesn't rebuild or publish anything; the others wait for their Run button. If one fails, the ones after it are skipped.`,
+    `These run once per run, after the ${items}, not once for each: they act on all of them together (saving, building, publishing).\n\nThey form a chain, like the steps above: each runs if its Auto is on and the one before it ran. So one switched off stops the ones after it (they say so), and a failure does too. Run on a box starts the chain from that box.\n\nOn Auto, they follow a run only when at least one of the ${items} went through the last step, so redoing an earlier step alone doesn't rebuild or publish anything.`,
   aboutOf: "About",
   auto: "Auto",
   autoHelp:
@@ -52,6 +52,7 @@ export const S = {
   runHelp: "Runs this step now, and the Auto ones after it.",
   runAfterBatchHelp:
     "The run going now does this step, and the Auto ones after it, once its items are through: even if this one isn't on Auto, and even if no item finished.",
+  wontRun: (step: string) => `Won't run: ${step} is off`,
   runsAfterBatch: "Runs after this batch",
   alreadyAsked: "The run going now does this step once its items are through. Cancel to take it back.",
   cancelHelp: "Take it back: the run going now leaves this step to its Auto switch.",

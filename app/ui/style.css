@@ -1335,3 +1335,19 @@ button.script:hover:not(:disabled) {
   width: 220px;
   font-size: 12.5px;
 }
+
+/* an end step with Auto on that the chain won't reach (one before it is off): dimmed, its reason in words */
+.box.after.blocked {
+  opacity: 0.55;
+}
+.box.after.blocked:hover,
+.box.after.blocked:focus-within {
+  opacity: 0.85; /* still usable: its switch and Run */
+}
+.blocked-why {
+  color: var(--warn, #f79009);
+}
+.arrow.cut .arrow-glyph {
+  color: var(--muted);
+  opacity: 0.6;
+}

@@ -82,6 +82,11 @@ Decided with the user (29 Nov 2026):
   `after.<id>`): on, it runs at the end of every run in which an item went through the last step; off, it
   waits for **Run** on its box (which runs it and the Auto ones after it), e.g. build and publish once, after
   a long batch.
+  The end steps are a **chain**, like the steps above (the user, 29 Nov 2026): each runs if its Auto is on
+  (or it was asked for by name) and the one before it ran. The first one switched off cuts the chain: the
+  ones after it are skipped even with Auto on, and the window says so on their boxes (dimmed, "Won't run:
+  Commit is off", a dashed arrow into them). One asked for by name (Run, or "Runs after this batch") starts
+  the chain again from itself; a failure ends it whatever comes after.
 - A step may say `"retryFrom": "<earlier step>"`: when it failed, a retry starts there (a check of a model's
   reply fails the same way until the reply is made again).
 - A step's **script** (the find step's and end steps' too) is what the script button on its box opens, in the

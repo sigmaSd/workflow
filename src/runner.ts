@@ -284,20 +284,26 @@ async function go(
 }
 
 /**
- * The steps at the end, in order, from `from` (those before it are skipped): the ones with Auto on, and those
- * asked for by name (ctx.also, read as each comes up: one asked for meanwhile still gets its turn, one taken
- * back meanwhile is left to its switch); a failure ends them.
+ * The steps at the end, in order, from `from` (those before it are skipped), as a chain: each runs if its Auto
+ * is on or it was asked for by name (ctx.also, read as each comes up: one asked for meanwhile still gets its
+ * turn, one taken back meanwhile is left to its switch), and only if the one before it ran: the first one off
+ * cuts the chain there, as a failure does.
  */
 async function runAfter(ctx: Ctx, from: number, on: Record<string, boolean>): Promise<void> {
   const { dir, after } = ctx.config;
-  let failed = false;
+  // a chain, like the steps above: each runs only if the one before it did. The first one switched off (and
+  // not asked for by name) cuts it, and a failure ends it (don't publish what didn't build)
+  let off = false; // cut by a step switched off: one asked for by name starts the chain again from itself
+  let failed = false; // cut by a failure: nothing after it runs
   for (const [i, a] of after.entries()) {
     ctx.endAt = i;
-    if (i < from || failed || ctx.stopped() || (!on[a.id] && !ctx.also.has(a.id))) {
+    if (ctx.also.has(a.id)) off = false;
+    else if (i >= from && !on[a.id]) off = true;
+    if (i < from || off || failed || ctx.stopped()) {
       appendEvent(dir, ctx.runId, { t: Date.now(), step: a.id, event: "skipped" });
       continue;
     }
-    if ((await exec(ctx, a.run, undefined, a.id)) !== "done") failed = true; // don't publish what didn't build
+    if ((await exec(ctx, a.run, undefined, a.id)) !== "done") failed = true;
   }
   ctx.endAt = after.length;
 }

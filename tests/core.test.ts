@@ -709,3 +709,39 @@ test("api: Cancel takes back an end step asked for during this app's run", async
   await activeRun(dir)?.finished;
   expect(existsSync(join(dir, "built"))).toBe(false); // taken back, and its Auto is off
 });
+
+test("end steps are a chain: one switched off cuts it, Run starts it again from its own box", async () => {
+  const dir = project();
+  const config = loadConfig(dir);
+  writeSettings(dir, { "after.build": false, "after.publish": true });
+  await finish(startRun(config, { items: ["one"], by: "window" }));
+  expect(existsSync(join(dir, "built"))).toBe(false);
+  expect(existsSync(join(dir, "published"))).toBe(false); // on, but build before it was off: not reached
+  expect(readRuns(dir)[0].events.find((e) => e.step === "publish")?.event).toBe("skipped");
+  // Run on build starts the chain there: build (asked), then publish (on)
+  await finish(startRun(config, { items: [], afterFrom: "build", by: "window" }));
+  expect(existsSync(join(dir, "built"))).toBe(true);
+  expect(existsSync(join(dir, "published"))).toBe(true);
+});
+
+test("end steps: one asked for during a run starts the chain from itself, past one switched off", async () => {
+  const dir = project({
+    name: "chain",
+    items: ["out/{id}"],
+    steps: [{ id: "slow", run: "sleep 0.5; mkdir -p out && touch out/{id}", done: "out/{id}" }],
+    after: [
+      { id: "commit", run: "touch committed" },
+      { id: "build", run: "touch built" },
+      { id: "publish", run: "touch published" },
+    ],
+  });
+  const config = loadConfig(dir);
+  writeSettings(dir, { "after.commit": false, "after.build": false, "after.publish": true });
+  const h = startRun(config, { items: ["x"], by: "window" });
+  if ("busy" in h) throw new Error("busy");
+  h.alsoAfter("build"); // Run on Build while the run goes
+  await h.finished;
+  expect(existsSync(join(dir, "committed"))).toBe(false); // off, not asked
+  expect(existsSync(join(dir, "built"))).toBe(true); // asked: the chain starts again here
+  expect(existsSync(join(dir, "published"))).toBe(true); // on, after a step that ran
+});

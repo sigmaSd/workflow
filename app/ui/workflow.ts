@@ -842,12 +842,13 @@ function boxLog(step: string, st: StepState): HTMLElement | null {
 }
 
 /** The arrow into a step, with the pile of items of this run waiting their turn for it. */
-function arrow(into: string): HTMLElement {
+function arrow(into: string, cut = false): HTMLElement {
   const n = snap!.state.run?.queued[into] ?? 0;
   return h(
     "div",
-    { class: "arrow", "data-into": into },
-    h("span", { class: "arrow-glyph", "aria-hidden": "true" }, "→"),
+    { class: `arrow${cut ? " cut" : ""}`, "data-into": into },
+    // a dashed arrow where the chain of end steps is cut (the step before it is switched off)
+    h("span", { class: "arrow-glyph", "aria-hidden": "true" }, cut ? "⇢" : "→"),
     n
       ? h(
           "span",
@@ -979,19 +980,29 @@ function renderDiagram(force = true): void {
   // the end steps: boxes like the others (they only differ in running once, at the end of a run), in lanes
   // of their own under the steps, joined to the last step by a line (drawConnectors)
   const after: HTMLElement[] = [];
+  // the end steps are a chain (src/runner.ts runAfter): the first one switched off cuts it, so the ones after
+  // it won't run even with Auto on (until one is asked for by name, which starts the chain again)
+  let offBy: string | null = null;
   p.after.forEach((a, i) => {
     const st = state.after[a.id];
     const on = settings.after[a.id];
     // Run during this app's run: that run does it at its end (src/runner.ts alsoAfter), until taken back
     const queued = !!run?.alsoAfter.includes(a.id);
-    if (i > 0) after.push(arrow(a.id));
+    const blocked = offBy !== null && on && !queued;
+    if (i > 0) after.push(arrow(a.id, offBy !== null && !queued));
     after.push(
       h(
         "div",
-        // Auto off: plain, whatever it did last
-        boxAttrs("box after", { after: a.id }, a.id, on ? st.status : null),
+        // Auto off: plain, whatever it did last; on but cut off by one before it: dimmed, saying why
+        boxAttrs(
+          `box after${blocked ? " blocked" : ""}`,
+          { after: a.id },
+          a.id,
+          on && !blocked ? st.status : null,
+        ),
         boxHead(a.label, a, a.id, st.status),
         boxHint(a.hint),
+        blocked ? h("div", { class: "hint blocked-why" }, S.wontRun(offBy!)) : null,
         st.note ? h("div", { class: "note box-note", dir: "auto", title: st.note }, st.note) : null,
         boxError(st),
         h(
@@ -1024,6 +1035,8 @@ function renderDiagram(force = true): void {
         strip(a.id),
       ),
     );
+    if (queued) offBy = null;
+    else if (!on && offBy === null) offBy = a.label;
   });
   flowUnits = after.length ? [boxes, after] : [boxes];
   perLane = 0; // new boxes: laid out afresh

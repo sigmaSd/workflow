@@ -44,6 +44,10 @@ export type RunEvent = {
   found?: { id: string; title: string }[];
   /** On the "_plan" event: the items this run goes through, once known. */
   plan?: string[];
+  /** What the command reported through the optional API (events.ts): its short result, when to retry, files. */
+  note?: string;
+  retryAfter?: number;
+  outputs?: { label: string; file: string }[];
 };
 
 /**
@@ -184,7 +188,7 @@ export function releaseLock(dir: string, runId: string): void {
   }
 }
 
-/** The values chosen in the window: setting id → value; "concurrency"; "after.<id>" for optional after steps. */
+/** The values chosen in the window: setting id → value; "atATime.<step>" (0: no limit); "after.<id>" for optional after steps. */
 export type SavedSettings = Record<string, string | number | boolean>;
 
 export function readSettings(dir: string): SavedSettings {

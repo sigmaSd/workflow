@@ -12,6 +12,8 @@ type StepState = {
   ms: number | null;
   error: string | null;
   runId: string | null;
+  note: string | null;
+  retryAfter: number | null;
 };
 type Item = {
   id: string;
@@ -19,6 +21,7 @@ type Item = {
   status: Status;
   at: string | null;
   steps: Record<string, StepState>;
+  note: string | null;
   touched: number;
 };
 type Setting =
@@ -59,7 +62,7 @@ type Snapshot = {
   };
   settings: {
     values: Record<string, string | number | boolean>;
-    concurrency: number;
+    atATime: Record<string, number | null>;
     after: Record<string, boolean>;
   };
   state: {
@@ -77,7 +80,8 @@ type Snapshot = {
         item: string | null;
         step: string;
         line: string;
-        progress: { done: number; total: number } | null;
+        progress: { done: number; total: number; label?: string } | null;
+        note: string | null;
       }[];
     } | null;
   };
@@ -89,8 +93,22 @@ type Trail = {
   steps: {
     id: string;
     state: StepState | null;
-    attempts: { runId: string; event: string; t: number; ms: number | null; error: string | null }[];
-    outputs: { index: number; label: string; file: string; size: number | null; mtime: number | null }[];
+    attempts: {
+      runId: string;
+      event: string;
+      t: number;
+      ms: number | null;
+      error: string | null;
+      note: string | null;
+    }[];
+    outputs: {
+      index: number;
+      extra: boolean;
+      label: string;
+      file: string;
+      size: number | null;
+      mtime: number | null;
+    }[];
   }[];
 };
 type TextReply = { text: string | null; size: number | null; truncated: boolean };
@@ -433,6 +451,30 @@ function about(text: string | undefined, title: string): HTMLElement | null {
   );
 }
 
+/** "N at a time" on a step's box: how many items may be at that step at once (empty: no limit). */
+function limitControl(step: string): HTMLElement {
+  const p = snap!.project;
+  const value = snap!.settings.atATime[step];
+  return h(
+    "label",
+    { class: "setting", title: S.atATimeHelp },
+    h("input", {
+      type: "number",
+      min: 1,
+      max: 64,
+      placeholder: "∞",
+      value: value === null ? "" : String(value),
+      onchange: (e: Event) => {
+        const v = (e.target as HTMLInputElement).value.trim();
+        void api("/api/settings", { dir: p.dir, key: `atATime.${step}`, value: v ? Number(v) : 0 }).catch(
+          fail,
+        );
+      },
+    }),
+    h("span", {}, S.atATime),
+  );
+}
+
 function settingControl(s: Setting): HTMLElement {
   const p = snap!.project;
   const value = snap!.settings.values[s.id];
@@ -525,6 +567,7 @@ function renderDiagram(): void {
         s.hint ? h("div", { class: "hint" }, s.hint) : null,
         chips(s.id),
         p.settings.filter((x) => x.step === s.id).map(settingControl),
+        limitControl(s.id),
       ),
     );
     if (i < p.steps.length - 1) boxes.push(h("div", { class: "arrow", "aria-hidden": "true" }, "→"));
@@ -571,28 +614,7 @@ function renderDiagram(): void {
   });
   put(
     $("diagram"),
-    h(
-      "div",
-      { class: "diagram-head" },
-      h("h1", {}, p.name),
-      h(
-        "label",
-        { class: "setting inline" },
-        h("input", {
-          type: "number",
-          min: 1,
-          max: 16,
-          value: String(settings.concurrency),
-          onchange: (e: Event) =>
-            api("/api/settings", {
-              dir: p.dir,
-              key: "concurrency",
-              value: Number((e.target as HTMLInputElement).value),
-            }).catch(fail),
-        }),
-        h("span", {}, `${noun(2)} ${S.atATime}`),
-      ),
-    ),
+    h("div", { class: "diagram-head" }, h("h1", {}, p.name)),
     h("div", { class: "flow" }, boxes),
     after.length
       ? h(
@@ -649,9 +671,10 @@ function renderRunbar(): void {
                   { class: "progress" },
                   h("div", { style: `width:${Math.round((100 * r.progress.done) / r.progress.total)}%` }),
                 ),
-                ` ${r.progress.done} / ${r.progress.total}`,
+                ` ${r.progress.label ? `${r.progress.label} ` : ""}${r.progress.done} / ${r.progress.total}`,
               )
             : null,
+          r.note ? h("span", { class: "note", dir: "auto" }, r.note) : null,
           h("code", { class: "line muted", dir: "auto", title: r.line }, r.line),
         ),
       ),
@@ -764,6 +787,7 @@ function renderItems(): void {
         i.status === "done"
           ? pill("done")
           : [pill(i.status), " ", p.steps.find((s) => s.id === i.at)?.label ?? ""],
+        i.note ? h("span", { class: "note", dir: "auto" }, ` ${i.note}`) : null,
       ),
       h("span", { class: "when muted" }, i.touched ? S.ago(Date.now() - i.touched) : ""),
     ),
@@ -810,9 +834,9 @@ function runShownButton(list: Item[]): HTMLElement | null {
     {
       class: "small primary run-shown",
       disabled: !p.trusted || !!snap.state.run,
-      title: p.trusted ? S.runShownHelp(snap.settings.concurrency, noun(2)) : S.trustFirst,
+      title: p.trusted ? S.runShownHelp(noun(2)) : S.trustFirst,
       onclick: () => {
-        if (n > 10 && !confirm(S.runShownConfirm(n, noun(n), stepLabel, snap!.settings.concurrency))) return;
+        if (n > 10 && !confirm(S.runShownConfirm(n, noun(n), stepLabel))) return;
         void runItems(
           list.map((i) => i.id),
           from,
@@ -881,7 +905,9 @@ async function renderDetail(): Promise<void> {
             { class: "muted" },
             st?.at ? S.ago(Date.now() - st.at) : "",
             st?.ms ? ` · ${S.took(st.ms)}` : "",
+            st?.retryAfter && st.status === "waiting" ? ` · ${S.retryAfter(st.retryAfter)}` : "",
           ),
+          st?.note ? h("span", { class: "note", dir: "auto" }, st.note) : null,
           h("span", { class: "grow" }),
           h(
             "button",
@@ -911,7 +937,7 @@ async function renderDetail(): Promise<void> {
         ),
         st?.error && st.status !== "done" ? h("pre", { class: "error", dir: "auto" }, st.error) : null,
         s.outputs.map((o) => {
-          const key = `out:${s.id}:${o.index}`;
+          const key = `out:${s.id}:${o.extra ? "x" : ""}${o.index}`;
           return h(
             "div",
             { class: "output" },
@@ -923,7 +949,7 @@ async function renderDetail(): Promise<void> {
                 onclick: () =>
                   void toggleView(
                     key,
-                    `/api/file?${q(p.dir)}&id=${encodeURIComponent(trail.id)}&step=${s.id}&output=${o.index}`,
+                    `/api/file?${q(p.dir)}&id=${encodeURIComponent(trail.id)}&step=${s.id}&${o.extra ? "extra" : "output"}=${o.index}`,
                   ),
               },
               `${S.outputs}: ${o.label}`,

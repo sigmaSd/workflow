@@ -20,6 +20,7 @@ import {
   startRunLog,
   takeLock,
 } from "./runlog.ts";
+import { eventsFile, readReported, workflowEnv } from "./events.ts";
 import { effective, settingsEnv } from "./settings.ts";
 import { computeState, type ItemState } from "./state.ts";
 
@@ -82,7 +83,7 @@ export function startRun(config: Config, req: RunRequest): RunHandle | { busy: L
 
   const finished = (async () => {
     try {
-      await go(ctx, req, eff.concurrency, eff.after);
+      await go(ctx, req, eff.atATime, eff.after);
     } catch (err) {
       appendEvent(dir, runId, { t: Date.now(), step: PLAN, event: "failed", error: (err as Error).message });
     } finally {
@@ -116,7 +117,7 @@ type Ctx = {
 async function go(
   ctx: Ctx,
   req: RunRequest,
-  concurrency: number,
+  atATime: Record<string, number | null>,
   afterOn: Record<string, boolean>,
 ): Promise<void> {
   const { config, runId } = ctx;
@@ -141,6 +142,9 @@ async function go(
   // the after steps (commit, build, publish) are for finished items: only when one went through the last step
   let anyFinished = false;
 
+  // each step lets items through at its own pace: its limit at once, its pause between starts
+  const gates = new Map(steps.map((s) => [s.id, new Gate(atATime[s.id] ?? null, s.pauseBetween * 1000)]));
+
   const runItem = async (id: string) => {
     const end = (event: Outcome) =>
       appendEvent(dir, runId, { t: Date.now(), item: id, step: ITEM_END, event });
@@ -152,20 +156,23 @@ async function go(
     if (!todo.length) return end("skipped");
     for (const step of todo) {
       if (ctx.stopped()) return end("skipped");
-      const outcome = await exec(ctx, fill(step.run, id), id, step.id);
+      const gate = gates.get(step.id)!;
+      if (!(await gate.enter(ctx.stopped))) return end("skipped");
+      let outcome: Outcome;
+      try {
+        outcome = await exec(ctx, fill(step.run, id), id, step.id);
+      } finally {
+        gate.leave();
+      }
       if (outcome !== "done") return end(outcome);
       if (step === steps[steps.length - 1]) anyFinished = true;
     }
     end("done");
   };
 
-  // a small pool: `concurrency` items in flight, each going through its steps in order
-  const queue = [...ids];
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
-      for (let id = queue.shift(); id !== undefined; id = queue.shift()) await runItem(id);
-    }),
-  );
+  // every item sets off at once and goes through its steps in order; the gates decide who goes when, so
+  // the items flow like an assembly line (one at Extract while the next is at Fetch)
+  await Promise.all(ids.map(runItem));
 
   if (!anyFinished || ctx.stopped()) {
     for (const a of config.after) appendEvent(dir, runId, { t: Date.now(), step: a.id, event: "skipped" });
@@ -179,6 +186,45 @@ async function go(
     if ((await exec(ctx, a.run, undefined, a.id)) !== "done") break; // don't publish what didn't build
   }
 }
+
+/**
+ * One step's door: at most `limit` items through at once (null: no limit), in the order they came, and
+ * `pauseMs` between two starts. A slot freed goes straight to the next one waiting.
+ */
+export class Gate {
+  #limit: number | null;
+  #pauseMs: number;
+  #busy = 0;
+  #waiting: (() => void)[] = [];
+  #nextStart = 0;
+
+  constructor(limit: number | null, pauseMs: number) {
+    this.#limit = limit;
+    this.#pauseMs = pauseMs;
+  }
+
+  /** Waits for a slot (and the pause); false when the run was stopped meanwhile (the slot is given back). */
+  async enter(stopped: () => boolean): Promise<boolean> {
+    if (this.#limit === null || this.#busy < this.#limit) this.#busy++;
+    else await new Promise<void>((resolve) => this.#waiting.push(resolve)); // handed a slot by leave()
+    const start = Math.max(Date.now(), this.#nextStart);
+    this.#nextStart = start + this.#pauseMs;
+    while (Date.now() < start && !stopped()) await sleep(Math.min(250, start - Date.now()));
+    if (stopped()) {
+      this.leave();
+      return false;
+    }
+    return true;
+  }
+
+  leave(): void {
+    const next = this.#waiting.shift();
+    if (next) next();
+    else this.#busy--;
+  }
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The index of the item's first step that isn't done; past the end when its last step is done. */
 function firstToDo(item: ItemState | undefined, config: Config): number {
@@ -224,7 +270,8 @@ function exec(
     try {
       child = spawn("sh", ["-c", command], {
         cwd: dir,
-        env: ctx.env,
+        // where it is, and where it may report (the optional API, events.ts)
+        env: { ...ctx.env, ...workflowEnv(dir, ctx.runId, item, step) },
         detached: true,
         stdio: ["ignore", fd, fd],
       });
@@ -249,12 +296,15 @@ function exec(
       }
       const ms = Date.now() - started;
       const outcome: Outcome = code === 0 ? "done" : code === WAIT_CODE ? "waiting" : "failed";
+      const told = readReported(eventsFile(dir, ctx.runId, item, step), dir);
       const message =
         outcome === "done"
           ? undefined
           : ctx.stopped() && code !== 0
             ? "stopped"
-            : (error ?? tail(log) ?? `exited with code ${code}`);
+            : outcome === "waiting" && told.waiting
+              ? told.waiting.reason
+              : (error ?? tail(log) ?? `exited with code ${code}`);
       if (!(quietDone && outcome === "done"))
         appendEvent(dir, ctx.runId, {
           t: Date.now(),
@@ -264,6 +314,9 @@ function exec(
           code: code ?? undefined,
           ms,
           error: message,
+          note: told.note ?? undefined,
+          retryAfter: outcome === "waiting" ? (told.waiting?.retryAfter ?? undefined) : undefined,
+          outputs: told.outputs.length ? told.outputs : undefined,
         });
       resolve(outcome);
     };

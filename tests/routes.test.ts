@@ -123,11 +123,18 @@ test("api: settings are checked against workflow.json before they are saved", as
   expect((await call("POST", "/api/settings", { dir, key: "level", value: 9 }))?.status).toBe(400);
   expect((await call("POST", "/api/settings", { dir, key: "nope", value: 1 }))?.status).toBe(400);
   expect(
-    (await call("POST", "/api/settings", { dir, key: "concurrency", value: 4 }))?.data.settings,
+    (await call("POST", "/api/settings", { dir, key: "atATime.make", value: 4 }))?.data.settings,
   ).toMatchObject({
     values: { level: 1 },
-    concurrency: 4,
+    atATime: { make: 4 },
   });
+  // 0 = no limit
+  expect(
+    (await call("POST", "/api/settings", { dir, key: "atATime.make", value: 0 }))?.data.settings.atATime,
+  ).toEqual({
+    make: null,
+  });
+  expect((await call("POST", "/api/settings", { dir, key: "atATime.nope", value: 1 }))?.status).toBe(400);
   expect(
     (await call("POST", "/api/settings", { dir, key: "level", value: 3 }))?.data.settings.values.level,
   ).toBe(3);

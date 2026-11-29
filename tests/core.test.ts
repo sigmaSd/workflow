@@ -201,3 +201,92 @@ test("state: a running step shows its latest output line, and how far when it pr
   h.stop();
   await h.finished;
 });
+
+test("run: a step limited to 1 takes one item at a time, with its pause, while a step without a limit takes all", async () => {
+  // each command appends "<step> start|end <ms>" to a shared file; overlaps are read back from it
+  const stamp = (step: string) =>
+    `echo "${step} start $(date +%s%3N)" >> times && sleep 0.3 && echo "${step} end $(date +%s%3N)" >> times`;
+  const dir = project({
+    name: "limits",
+    items: ["out/{id}"],
+    steps: [
+      { id: "slow", run: `${stamp("slow")} # {id}`, atATime: 1, pauseBetween: 0.2 },
+      { id: "free", run: `${stamp("free")} && mkdir -p out && touch out/{id}` },
+    ],
+  });
+  const config = loadConfig(dir);
+  const t0 = Date.now();
+  await finish(startRun(config, { items: ["a", "b", "c"], by: "terminal" }));
+  const lines = readFileSync(join(dir, "times"), "utf8")
+    .trim()
+    .split("\n")
+    .map((l) => l.split(" "));
+  const intervals = (step: string) => {
+    const starts = lines.filter(([s, e]) => s === step && e === "start").map(([, , t]) => Number(t));
+    const ends = lines.filter(([s, e]) => s === step && e === "end").map(([, , t]) => Number(t));
+    return starts.map((st, i) => [st, ends[i]] as const);
+  };
+  const slow = intervals("slow");
+  expect(slow).toHaveLength(3);
+  for (let i = 1; i < slow.length; i++) {
+    expect(slow[i][0]).toBeGreaterThanOrEqual(slow[i - 1][1]); // one at a time: never overlapping
+    expect(slow[i][0] - slow[i - 1][0]).toBeGreaterThanOrEqual(190); // and pauseBetween from start to start
+  }
+  // the assembly line: item a's "free" step ran while b was at "slow"
+  const [aFree] = intervals("free");
+  expect(aFree[0]).toBeLessThan(slow[1][1]);
+  expect(computeState(config).items.every((i) => i.status === "done")).toBe(true);
+  expect(Date.now() - t0).toBeLessThan(5000);
+});
+
+test("api for scripts: notes, progress, waiting with a retry time and outputs reach the state; outside files don't", async () => {
+  const sdk = new URL("../sdk/workflow.ts", import.meta.url).pathname;
+  const node = (code: string) => `node --input-type=module -e '${code.replaceAll("'", "'\\''")}'`;
+  const dir = project({
+    name: "api",
+    items: ["out/{id}.txt"],
+    steps: [
+      {
+        id: "work",
+        run: node(
+          `const w = await import("${sdk}");
+           if (w.item === "later") { w.waiting("not ready yet", { retryAfterSeconds: 3600 }); process.exit(w.WAIT); }
+           const fs = await import("node:fs"); fs.mkdirSync("out", { recursive: true });
+           fs.writeFileSync("out/" + w.item + ".txt", "x"); fs.writeFileSync("out/" + w.item + ".extra", "more");
+           w.progress(2, 2, "things"); w.note("3 things for " + w.item + " at " + w.step);
+           w.output("Extra", "out/" + w.item + ".extra"); w.output("Outside", "../../etc/passwd");`,
+        ),
+        done: "out/{id}.txt",
+      },
+    ],
+  });
+  const config = loadConfig(dir);
+  await finish(startRun(config, { items: ["now", "later"], by: "terminal" }));
+  const by = Object.fromEntries(computeState(config).items.map((i) => [i.id, i]));
+  expect(by.now.steps.work.note).toBe("3 things for now at work");
+  expect(by.now.note).toBe("3 things for now at work");
+  expect(by.later.status).toBe("waiting");
+  expect(by.later.steps.work.error).toBe("not ready yet"); // the reason, not the tail of the log
+  expect(by.later.steps.work.retryAfter).toBeGreaterThan(Date.now() + 3500_000);
+  const done = readRuns(dir)[0].events.find(
+    (e) => e.item === "now" && e.event === "done" && e.step === "work",
+  );
+  expect(done?.outputs).toEqual([{ label: "Extra", file: "out/now.extra" }]); // the outside path was dropped
+});
+
+test("api for scripts: outside Workflow the helper prints readable lines instead", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const sdk = new URL("../sdk/workflow.ts", import.meta.url).pathname;
+  const env = { ...process.env };
+  delete env.WORKFLOW_EVENTS;
+  const r = execFileSync(
+    "node",
+    [
+      "--input-type=module",
+      "-e",
+      `const w = await import("${sdk}"); w.progress(5, 5, "files"); w.note("all good");`,
+    ],
+    { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+  expect(r).toBe(""); // nothing on stdout: a script's own output stays clean
+});

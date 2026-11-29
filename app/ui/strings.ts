@@ -27,6 +27,7 @@ export const S = {
   busy: "A run is already going in this project.",
 
   atATime: "at a time",
+  atATimeHelp: "How many may be at this step at once. Empty: no limit. The others wait their turn.",
   find: "Find",
   thenLabel: "Once at the end",
   thenAbout: (items: string) =>
@@ -66,10 +67,10 @@ export const S = {
   selectAll: "Select all shown",
   runShown: (n: number, noun: string, step: string | null) =>
     step ? `Run these ${n} ${noun} from ${step}` : `Run these ${n} ${noun}`,
-  runShownHelp: (atATime: number, noun: string) =>
-    `${atATime} ${noun} at a time (the setting next to the project's name); each goes through the following steps in order.`,
-  runShownConfirm: (n: number, noun: string, step: string | null, atATime: number) =>
-    `Run ${n} ${noun}${step ? ` from ${step}` : ""}, ${atATime} at a time?`,
+  runShownHelp: (noun: string) =>
+    `Each of these ${noun} goes through the following steps in order; each step takes as many at once as its "at a time" says.`,
+  runShownConfirm: (n: number, noun: string, step: string | null) =>
+    `Run ${n} ${noun}${step ? ` from ${step}` : ""}?`,
   trustFirst: "Trust this project's workflow.json first.",
 
   runningNow: "Running",
@@ -80,6 +81,8 @@ export const S = {
   runOnly: "Only this step",
   attempts: "Attempts",
   log: "Log",
+  retryAfter: (t: number) =>
+    `try again after ${new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
   live: "Live",
   following: "following live",
   wholeLog: "the whole log",

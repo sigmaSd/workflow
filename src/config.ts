@@ -18,6 +18,10 @@ export type Step = {
   run: string;
   done: string | null;
   outputs: Output[];
+  /** How many items may be at this step at once (null: no limit); the window can change it. */
+  atATime: number | null;
+  /** Seconds to wait between two starts of this step (to be gentle with a website, say). */
+  pauseBetween: number;
 };
 
 /** A command run once per run, after the items (build, publish). `optional` ones get an on/off switch. */
@@ -251,7 +255,7 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
       }
       if (!checkId(s.id, where)) continue;
       if (!str(s.run)) problems.push(`${where}: "run" is required`);
-      if (str(s.run) && !s.run.includes("{id}")) problems.push(`${where}: "run" must use {id}`);
+      // no {id} needed: a script can read its item from WORKFLOW_ITEM (docs/protocol.md)
       const done =
         s.done === undefined
           ? null
@@ -273,8 +277,23 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
           else if (!isObj(o) || !str(o.label) || !str(o.file))
             problems.push(`${where}.outputs[${j}] needs "label" and "file"`);
         }
+      const atATime =
+        s.atATime === undefined || s.atATime === null
+          ? null
+          : Number.isInteger(s.atATime) && (s.atATime as number) >= 1
+            ? (s.atATime as number)
+            : (problems.push(`${where}: "atATime" must be a whole number from 1, or null for no limit`),
+              null);
+      const pauseBetween =
+        s.pauseBetween === undefined
+          ? 0
+          : typeof s.pauseBetween === "number" && s.pauseBetween >= 0 && s.pauseBetween <= 3600
+            ? s.pauseBetween
+            : (problems.push(`${where}: "pauseBetween" must be seconds, from 0 to 3600`), 0);
       steps.push({
         id: s.id,
+        atATime,
+        pauseBetween,
         label: str(s.label) ? s.label : s.id,
         hint: str(s.hint) ? s.hint : "",
         about: str(s.about) ? s.about : "",
@@ -316,7 +335,8 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
         problems.push(`${where} needs "id" (lowercase) and "label"`);
         continue;
       }
-      if (settingIds.has(s.id) || s.id === "concurrency") problems.push(`${where}: id "${s.id}" is taken`);
+      if (settingIds.has(s.id) || s.id.startsWith("atATime"))
+        problems.push(`${where}: id "${s.id}" is taken`);
       settingIds.add(s.id);
       const step = s.step === undefined ? null : str(s.step) && stepIds.has(s.step) ? s.step : null;
       if (s.step !== undefined && step === null) problems.push(`${where}: "step" names no step`);

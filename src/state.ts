@@ -5,6 +5,7 @@
 import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type Config, fill, ID_RE, listIds } from "./config.ts";
+import { eventsFile, readReported } from "./events.ts";
 import { ITEM_END, type Lock, logFile, PLAN, readLock, readRuns, type Run, type RunEvent } from "./runlog.ts";
 
 export type Status = "done" | "stale" | "running" | "waiting" | "failed" | "todo";
@@ -17,6 +18,9 @@ export type StepState = {
   error: string | null;
   /** The run the status comes from, for its log. */
   runId: string | null;
+  /** What the command reported as its result ("26 Q&As"), and when to retry if it is waiting (events.ts). */
+  note: string | null;
+  retryAfter: number | null;
 };
 
 export type ItemState = {
@@ -27,19 +31,15 @@ export type ItemState = {
   /** The step that status comes from (null when done). */
   at: string | null;
   steps: Record<string, StepState>;
+  /** The latest step's note, if any ("26 Q&As"): what the list shows next to the item. */
+  note: string | null;
   /** Latest activity, for sorting newest first. */
   touched: number;
 };
 
 export type Counts = Record<Status, number>;
 
-export type AfterState = {
-  status: Status;
-  at: number | null;
-  ms: number | null;
-  error: string | null;
-  runId: string | null;
-};
+export type AfterState = StepState;
 
 export type CurrentRun = {
   runId: string;
@@ -53,7 +53,9 @@ export type CurrentRun = {
     item: string | null;
     step: string;
     line: string;
-    progress: { done: number; total: number } | null;
+    progress: { done: number; total: number; label?: string } | null;
+    /** Its latest note, if it reports through the optional API. */
+    note: string | null;
   }[];
 };
 
@@ -104,6 +106,11 @@ export function computeState(config: Config): State {
     items.push({
       id,
       title: readTitle(config, id) ?? titles.get(id) ?? "",
+      note:
+        [...config.steps]
+          .reverse()
+          .map((s) => steps[s.id].note)
+          .find((n) => n) ?? null,
       status: first ? steps[first.id].status : "done",
       at: first?.id ?? null,
       steps,
@@ -129,7 +136,7 @@ function stepState(
   lock: Lock | null,
   prevDone: number | null,
 ): StepState {
-  const base = { ms: null, error: null, runId: null };
+  const base = { ms: null, error: null, runId: null, note: null, retryAfter: null };
   // a later attempt than the done file decides; otherwise the file does
   if (attempt && (doneAt === null || attempt.t > doneAt + SLACK_MS)) {
     const st = attemptOnly(attempt, lock);
@@ -138,7 +145,9 @@ function stepState(
   }
   if (doneAt !== null) {
     const stale = prevDone !== null && prevDone > doneAt + SLACK_MS;
-    return { ...base, status: stale ? "stale" : "done", at: doneAt, runId: attempt?.runId ?? null };
+    // the note of the attempt that did it (its "done" event), if that is the latest
+    const note = attempt?.event === "done" ? (attempt.note ?? null) : null;
+    return { ...base, status: stale ? "stale" : "done", at: doneAt, runId: attempt?.runId ?? null, note };
   }
   return { ...base, status: "todo", at: null };
 }
@@ -146,7 +155,8 @@ function stepState(
 type Attempt = RunEvent & { runId: string; runAlive: boolean };
 
 function attemptOnly(a: Attempt | undefined, lock: Lock | null): AfterState {
-  if (!a) return { status: "todo", at: null, ms: null, error: null, runId: null };
+  if (!a)
+    return { status: "todo", at: null, ms: null, error: null, runId: null, note: null, retryAfter: null };
   if (a.event === "start") {
     // started and not finished: running if its run still is, else it was cut off (stopped, crashed)
     const running = a.runAlive && lock?.runId === a.runId;
@@ -156,10 +166,20 @@ function attemptOnly(a: Attempt | undefined, lock: Lock | null): AfterState {
       ms: null,
       error: running ? null : "stopped before it finished",
       runId: a.runId,
+      note: null,
+      retryAfter: null,
     };
   }
   const status: Status = a.event === "skipped" ? "todo" : a.event;
-  return { status, at: a.t, ms: a.ms ?? null, error: a.error ?? null, runId: a.runId };
+  return {
+    status,
+    at: a.t,
+    ms: a.ms ?? null,
+    error: a.error ?? null,
+    runId: a.runId,
+    note: a.note ?? null,
+    retryAfter: a.retryAfter ?? null,
+  };
 }
 
 /** The latest event per item+step across all kept runs ("" item for find and after steps). */
@@ -201,10 +221,12 @@ function currentRun(dir: string, runs: Run[], lock: Lock | null): CurrentRun | n
     started: run.info.started,
     total: plan?.length ?? 0,
     finished: run.events.filter((e) => e.step === ITEM_END).length,
-    running: [...open.values()].map((o) => ({
-      ...o,
-      ...outputNow(logFile(dir, run.info.runId, o.item ?? undefined, o.step)),
-    })),
+    running: [...open.values()].map((o) => {
+      const printed = outputNow(logFile(dir, run.info.runId, o.item ?? undefined, o.step));
+      // what the command reported (exact) wins over a count guessed from its printed line
+      const told = readReported(eventsFile(dir, run.info.runId, o.item ?? undefined, o.step), dir);
+      return { ...o, ...printed, progress: told.progress ?? printed.progress, note: told.note };
+    }),
   };
 }
 

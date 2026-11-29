@@ -4,14 +4,17 @@
 import type { Config } from "./config.ts";
 import type { SavedSettings } from "./runlog.ts";
 
-/** How many items go through the steps at the same time, unless the project's settings say otherwise. */
-export const DEFAULT_CONCURRENCY = 2;
-export const MAX_CONCURRENCY = 16;
+/** The highest per-step limit the window accepts (0 there means: no limit). */
+export const MAX_AT_A_TIME = 64;
 
 export type Effective = {
   /** Setting id → its value now (a choice's label, a number, a boolean, a text). */
   values: Record<string, string | number | boolean>;
-  concurrency: number;
+  /**
+   * Step id → how many items may be at that step at once (null: no limit). workflow.json's `atATime`,
+   * unless changed in the window (saved as "atATime.<step>", 0 for no limit).
+   */
+  atATime: Record<string, number | null>;
   /** Optional after step id → on. Required after steps are always on. */
   after: Record<string, boolean>;
 };
@@ -28,14 +31,15 @@ export function effective(config: Config, saved: SavedSettings): Effective {
     else if (s.kind === "toggle") values[s.id] = typeof v === "boolean" ? v : s.default;
     else values[s.id] = typeof v === "string" ? v : s.default;
   }
-  const c = saved.concurrency;
-  const concurrency =
-    typeof c === "number" && Number.isInteger(c)
-      ? Math.min(MAX_CONCURRENCY, Math.max(1, c))
-      : DEFAULT_CONCURRENCY;
+  const atATime: Effective["atATime"] = {};
+  for (const step of config.steps) {
+    const v = saved[`atATime.${step.id}`];
+    atATime[step.id] =
+      typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= MAX_AT_A_TIME ? v || null : step.atATime;
+  }
   const after: Effective["after"] = {};
   for (const a of config.after) after[a.id] = a.optional ? saved[`after.${a.id}`] !== false : true;
-  return { values, concurrency, after };
+  return { values, atATime, after };
 }
 
 /** The environment variables the settings add to every command. */
@@ -52,10 +56,16 @@ export function settingsEnv(config: Config, eff: Effective): Record<string, stri
 
 /** Checks a value sent by the window before it is saved. Returns the cleaned value, or null if refused. */
 export function cleanValue(config: Config, key: string, value: unknown): string | number | boolean | null {
-  if (key === "concurrency")
-    return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_CONCURRENCY
+  if (key.startsWith("atATime.")) {
+    const known = config.steps.some((x) => `atATime.${x.id}` === key);
+    return known &&
+      typeof value === "number" &&
+      Number.isInteger(value) &&
+      value >= 0 &&
+      value <= MAX_AT_A_TIME
       ? value
       : null;
+  }
   if (key.startsWith("after.")) {
     const a = config.after.find((x) => `after.${x.id}` === key);
     return a?.optional && typeof value === "boolean" ? value : null;

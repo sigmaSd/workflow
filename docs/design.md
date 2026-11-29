@@ -64,7 +64,12 @@ Decided with the user (29 Nov 2026):
 ```
 
 - Commands run with `sh -c` in the project folder; `{id}` is replaced by the item id (already validated, so
-  no quoting issue). The environment is the app's, plus the chosen settings' `env`.
+  no quoting issue). The environment is the app's, plus the chosen settings' `env`, plus Workflow's own
+  (`WORKFLOW_ITEM`…, docs/protocol.md: the optional API a script can use to report progress, a note, a
+  retry time, files).
+- Each step may say `"atATime": 1` (how many items at that step at once; absent or null: no limit) and
+  `"pauseBetween": 5` (seconds between two starts). The window shows the limit on the step's box and can
+  change it. Items flow like an assembly line: one at Extract while the next is at Fetch.
 - **Exit codes**: 0 = done; **75** (`EX_TEMPFAIL`) = waiting: not an error, try again later (islamqa: the live
   isn't finished, or YouTube has no subtitles yet); anything else = failed. The last lines of the step's
   output become the error shown.
@@ -72,7 +77,7 @@ Decided with the user (29 Nov 2026):
   terminal) shows up too.
 - `optional` after steps get an on/off switch (Publish).
 - Setting kinds: `choices` (each sets env vars), `number` (`{ "env": "X", "min", "max" }`), `toggle`,
-  `text`. Built-in settings: how many items at once (`concurrency`, default 2).
+  `text`. How many items at once is set per step (`atATime`, below).
 
 ## State, derived each time
 
@@ -104,11 +109,12 @@ Kept: the last 50 runs and their logs (older ones deleted when a run starts).
 
 ## Runner (`src/runner.ts`)
 
-- `run({ items: ids | "new" | "failed" | "unfinished", from?, only?, concurrency, after })`.
+- `run({ items: ids | "new" | "failed" | "unfinished", from?, only? })`, with the per-step limits and the
+  after steps' switches from the settings.
   - `"new"`: run Find first, then the items it printed.
   - Each item goes through the steps in order from `from` (default: its first step not `done`); `only`
     runs one step. An item stops at its first `waiting` or `failed`.
-  - `concurrency` items at a time.
+  - Every item sets off at once; each step's gate lets `atATime` through at a time, `pauseBetween` apart.
   - Then the after steps, in order, if at least one item step succeeded and the after step is on.
 - Each command in its own process group (`detached`), so Stop kills it and whatever it started (codex,
   claude, yt-dlp).

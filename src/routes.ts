@@ -22,6 +22,7 @@ import { logFile, readLock, readRuns, readSettings, writeSettings } from "./runl
 import { activeRun, type RunRequest, startRun } from "./runner.ts";
 import { cleanValue, effective } from "./settings.ts";
 import { computeState } from "./state.ts";
+import { insideProject } from "./events.ts";
 
 export type RoutesOptions = {
   /** The app's own data folder (recent projects, trusted hashes). */
@@ -171,8 +172,15 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         if (p instanceof Response) return p;
         const id = q("id") ?? "";
         const step = p.config.steps.find((s) => s.id === q("step"));
-        const out = step?.outputs[Number(q("output"))];
-        if (!ID_RE.test(id) || !out) return json({ error: "unknown output" }, 404);
+        if (!ID_RE.test(id) || !step) return json({ error: "unknown output" }, 404);
+        if (q("extra") !== null) {
+          // a file the command reported: only from the run log, and only inside the project (checked again)
+          const out = reportedOutputs(readRuns(p.config.dir), id, step.id)[Number(q("extra"))];
+          const rel = out && insideProject(p.config.dir, out.file);
+          return rel ? json(readText(join(p.config.dir, rel))) : json({ error: "unknown output" }, 404);
+        }
+        const out = step.outputs[Number(q("output"))];
+        if (!out) return json({ error: "unknown output" }, 404);
         return json(readText(join(p.config.dir, fill(out.file, id))));
       }
       case "GET /api/log": {
@@ -294,6 +302,14 @@ export function changes(before: Command[] | null, now: Command[]) {
   return list;
 }
 
+/** The files a step's command reported for an item, from its latest attempt that reported any. */
+function reportedOutputs(runs: ReturnType<typeof readRuns>, id: string, step: string) {
+  for (const run of runs)
+    for (const e of [...run.events].reverse())
+      if (e.item === id && e.step === step && e.outputs?.length) return e.outputs;
+  return [];
+}
+
 /** One item's trail: each step's status, its recent attempts (newest first) and its outputs. */
 function trail(config: Config, id: string) {
   const state = computeState(config).items.find((i) => i.id === id) ?? null;
@@ -303,8 +319,14 @@ function trail(config: Config, id: string) {
     title: state?.title ?? "",
     status: state?.status ?? "todo",
     steps: config.steps.map((step) => {
-      const attempts: { runId: string; event: string; t: number; ms: number | null; error: string | null }[] =
-        [];
+      const attempts: {
+        runId: string;
+        event: string;
+        t: number;
+        ms: number | null;
+        error: string | null;
+        note: string | null;
+      }[] = [];
       for (const run of runs)
         for (const e of [...run.events].reverse())
           if (e.item === id && e.step === step.id && e.event !== "start" && attempts.length < 10)
@@ -314,22 +336,33 @@ function trail(config: Config, id: string) {
               t: e.t,
               ms: e.ms ?? null,
               error: e.error ?? null,
+              note: e.note ?? null,
             });
+      const fileInfo = (rel: string) => {
+        const st = existsSync(join(config.dir, rel)) ? statSync(join(config.dir, rel)) : null;
+        return { size: st?.size ?? null, mtime: st?.mtimeMs ?? null };
+      };
       return {
         id: step.id,
         state: state?.steps[step.id] ?? null,
         attempts,
-        outputs: step.outputs.map((o, i) => {
-          const file = join(config.dir, fill(o.file, id));
-          const st = existsSync(file) ? statSync(file) : null;
-          return {
+        outputs: [
+          ...step.outputs.map((o, i) => ({
             index: i,
+            extra: false,
             label: o.label,
             file: fill(o.file, id),
-            size: st?.size ?? null,
-            mtime: st?.mtimeMs ?? null,
-          };
-        }),
+            ...fileInfo(fill(o.file, id)),
+          })),
+          // files the command itself pointed at (optional API), from its latest attempt that did
+          ...reportedOutputs(runs, id, step.id).map((o, i) => ({
+            index: i,
+            extra: true,
+            label: o.label,
+            file: o.file,
+            ...fileInfo(o.file),
+          })),
+        ],
       };
     }),
   };

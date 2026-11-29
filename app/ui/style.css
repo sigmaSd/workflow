@@ -845,3 +845,102 @@ button.primary:disabled {
 .after-controls .setting {
   margin: 0;
 }
+
+/* ---------------------------------------------------------------- motion (app/ui/motion.ts) */
+
+.arrow {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+/* the items of this run waiting their turn for the next box */
+.queue {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.pile {
+  display: inline-flex;
+}
+.pile i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 1px solid var(--panel);
+  margin-inline-start: -3px;
+}
+.pile i:first-child {
+  margin-inline-start: 0;
+}
+
+/* a box with something running: a soft glow, its phase carried across redraws (--phase) */
+.box {
+  position: relative;
+  overflow: hidden;
+}
+.box.busy {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .box.busy {
+    animation: glow 2.4s ease-in-out infinite;
+    animation-delay: var(--phase, 0s);
+  }
+}
+@keyframes glow {
+  50% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+}
+/* how far a busy box's command is, when it says */
+.strip {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 3px;
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+.strip > div {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.5s;
+}
+
+/* an item travelling from box to box */
+.flyer {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 30;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.flyer i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--c, var(--accent));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--c, var(--accent)) 25%, transparent);
+}
+/* a count that just changed */
+@media (prefers-reduced-motion: no-preference) {
+  .chip.flash {
+    animation: flash 1.2s ease-out;
+  }
+}
+@keyframes flash {
+  0% {
+    transform: scale(1.18);
+    background: color-mix(in srgb, var(--c) 45%, transparent);
+  }
+}

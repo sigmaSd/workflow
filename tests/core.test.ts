@@ -388,3 +388,30 @@ test("retryFrom: a failed check goes back to the step it checks", async () => {
     ),
   ).toThrow(/earlier step/);
 });
+
+test("state: the current run says how many items wait their turn in front of each step", async () => {
+  const dir = project({
+    name: "queue",
+    items: ["out/{id}"],
+    steps: [{ id: "slow", run: "sleep 0.6; mkdir -p out && touch out/{id}", done: "out/{id}", atATime: 1 }],
+  });
+  const config = loadConfig(dir);
+  const h = startRun(config, { items: ["a", "b", "c"], by: "window" });
+  if ("busy" in h) throw new Error("busy");
+  await new Promise((r) => setTimeout(r, 300));
+  const run = computeState(config).run!;
+  expect(run.running.map((r) => r.item)).toEqual(["a"]);
+  expect(run.queued).toEqual({ slow: 2 });
+  await h.finished;
+  expect(computeState(config).run).toBeNull();
+});
+
+test("state: a step whose done file was deleted is to do again, whatever the log says", async () => {
+  const dir = project();
+  const config = loadConfig(dir);
+  await finish(startRun(config, { items: ["one"], by: "terminal" }));
+  expect(computeState(config).items.find((i) => i.id === "one")?.status).toBe("done");
+  rmSync(join(dir, "out", "one", "b.txt"));
+  const one = computeState(config).items.find((i) => i.id === "one")!;
+  expect(one).toMatchObject({ status: "todo", at: "b" });
+});

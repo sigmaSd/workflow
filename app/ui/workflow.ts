@@ -3,6 +3,7 @@
 // and the settings shown on the boxes. Data comes from the server's API (src/routes.ts); live updates arrive
 // as Server-Sent Events, and every part is redrawn from the latest snapshot.
 
+import { animateChanges } from "./motion.ts";
 import { S } from "./strings.ts";
 
 type Status = "done" | "stale" | "running" | "waiting" | "failed" | "todo";
@@ -76,6 +77,7 @@ type Snapshot = {
       started: number;
       total: number;
       finished: number;
+      queued: Record<string, number>;
       running: {
         item: string | null;
         step: string;
@@ -222,8 +224,10 @@ async function open(dir: string): Promise<void> {
   source.addEventListener("state", (e) => {
     const next = JSON.parse((e as MessageEvent<string>).data) as Snapshot | { error: string };
     if ("error" in next) return renderEmpty(new Error(next.error));
+    const prev = snap;
     snap = next;
     render();
+    animateChanges(prev, next); // the boxes are drawn: now what moved between them can travel
   });
 }
 
@@ -518,6 +522,7 @@ function chips(step: string): HTMLElement {
         "button",
         {
           class: `chip s-${st} ${filter.status === st && filter.step === step ? "on" : ""}`,
+          "data-count": `${step}:${st}`,
           title: S.statusHelp[st],
           onclick: () => {
             filter =
@@ -536,6 +541,55 @@ function chips(step: string): HTMLElement {
   );
 }
 
+/** What runs at a step now, for its box: busy or not, and the progress when a single one reports it. */
+function busyAt(step: string): { busy: boolean; progress: number | null } {
+  const at = snap!.state.run?.running.filter((r) => r.step === step) ?? [];
+  const one = at.length === 1 ? at[0].progress : null;
+  return { busy: at.length > 0, progress: one ? one.done / one.total : null };
+}
+
+/** A busy box: its glow keeps its phase across redraws (a fresh element would restart the animation). */
+function boxAttrs(cls: string, data: Record<string, string>, step: string): Attrs {
+  const { busy } = busyAt(step);
+  return {
+    class: `${cls}${busy ? " busy" : ""}`,
+    style: busy ? `--phase:-${(Date.now() % 2400) / 1000}s` : null,
+    ...Object.fromEntries(Object.entries(data).map(([k, v]) => [`data-${k}`, v])),
+  };
+}
+
+/** A thin strip along a busy box's bottom when its command reports how far it is. */
+function strip(step: string): HTMLElement | null {
+  const { progress } = busyAt(step);
+  return progress === null
+    ? null
+    : h("div", { class: "strip" }, h("div", { style: `width:${Math.round(progress * 100)}%` }));
+}
+
+/** The arrow into a step, with the pile of items of this run waiting their turn for it. */
+function arrow(into: string): HTMLElement {
+  const n = snap!.state.run?.queued[into] ?? 0;
+  return h(
+    "div",
+    { class: "arrow", "data-into": into },
+    h("span", { class: "arrow-glyph", "aria-hidden": "true" }, "→"),
+    n
+      ? h(
+          "span",
+          { class: "queue", title: S.waitingTurn(n, noun(n)) },
+          h(
+            "span",
+            { class: "pile", "aria-hidden": "true" },
+            h("i"),
+            n > 1 ? h("i") : null,
+            n > 2 ? h("i") : null,
+          ),
+          String(n),
+        )
+      : null,
+  );
+}
+
 function renderDiagram(): void {
   const { project: p, state, settings } = snap!;
   const free = p.settings.filter((s) => !s.step);
@@ -544,7 +598,7 @@ function renderDiagram(): void {
     boxes.push(
       h(
         "div",
-        { class: "box find" },
+        boxAttrs("box find", { step: "find" }, "find"),
         h(
           "div",
           { class: "box-head" },
@@ -555,27 +609,32 @@ function renderDiagram(): void {
         state.find.at ? h("div", { class: "hint" }, S.ago(Date.now() - state.find.at)) : null,
         free.map(settingControl),
       ),
-      h("div", { class: "arrow", "aria-hidden": "true" }, "→"),
+      arrow(p.steps[0].id),
     );
   p.steps.forEach((s, i) => {
     boxes.push(
       h(
         "div",
-        { class: "box" },
+        boxAttrs("box", { step: s.id }, s.id),
         h("div", { class: "box-head" }, h("b", {}, s.label, about(s.about, s.label))),
+        !p.find && i === 0 && (state.run?.queued[s.id] ?? 0) > 0
+          ? h("div", { class: "hint" }, S.waitingTurn(state.run!.queued[s.id], noun(state.run!.queued[s.id])))
+          : null,
         s.hint ? h("div", { class: "hint" }, s.hint) : null,
         chips(s.id),
         p.settings.filter((x) => x.step === s.id).map(settingControl),
         limitControl(s.id),
+        strip(s.id),
       ),
     );
-    if (i < p.steps.length - 1) boxes.push(h("div", { class: "arrow", "aria-hidden": "true" }, "→"));
+    if (i < p.steps.length - 1) boxes.push(arrow(p.steps[i + 1].id));
   });
   const after = p.after.map((a) => {
     const st = state.after[a.id];
     return h(
       "div",
-      { class: `box after ${settings.after[a.id] ? "" : "off"}` },
+      boxAttrs(`box after ${settings.after[a.id] ? "" : "off"}`, { after: a.id }, a.id),
+      strip(a.id),
       h(
         "div",
         { class: "box-head" },

@@ -27,6 +27,7 @@ export const S = {
   busy: "A run is already going in this project.",
 
   atATime: "at a time",
+  waitingTurn: (n: number, noun: string) => `${n} ${noun} of this run waiting their turn`,
   atATimeHelp: "How many may be at this step at once. Empty: no limit. The others wait their turn.",
   find: "Find",
   thenLabel: "Once at the end",

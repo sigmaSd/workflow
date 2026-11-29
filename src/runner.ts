@@ -22,7 +22,7 @@ import {
 } from "./runlog.ts";
 import { eventsFile, readReported, workflowEnv } from "./events.ts";
 import { effective, settingsEnv } from "./settings.ts";
-import { computeState, type ItemState } from "./state.ts";
+import { computeState, nextStepIndex } from "./state.ts";
 
 export type RunRequest = {
   /**
@@ -174,7 +174,7 @@ async function go(
     let todo: typeof steps;
     if (onlyIndex >= 0) todo = [steps[onlyIndex]];
     else if (fromIndex >= 0) todo = steps.slice(fromIndex);
-    else todo = steps.slice(firstToDo(byId.get(id), config));
+    else todo = steps.slice(nextStepIndex(byId.get(id), config));
     if (!todo.length) return end("skipped");
     for (const step of todo) {
       if (ctx.stopped()) return end("skipped");
@@ -259,19 +259,6 @@ export class Gate {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** The index of the item's first step that isn't done; past the end when its last step is done. */
-function firstToDo(item: ItemState | undefined, config: Config): number {
-  if (!item) return 0;
-  if (item.status === "done") return config.steps.length;
-  const i = config.steps.findIndex((s) => item.steps[s.id]?.status !== "done");
-  if (i < 0) return config.steps.length;
-  // a failed step that only checks an earlier one's output: go back to that one (retryFrom)
-  const step = config.steps[i];
-  if (item.steps[step.id]?.status === "failed" && step.retryFrom)
-    return config.steps.findIndex((s) => s.id === step.retryFrom);
-  return i;
-}
 
 /** Runs the project's find command; its output lines "id" or "id<TAB>title" are the new items. */
 async function find(ctx: Ctx): Promise<string[]> {

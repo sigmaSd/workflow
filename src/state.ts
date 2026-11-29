@@ -48,6 +48,8 @@ export type CurrentRun = {
   /** Items this run will go through (known once Find is over). */
   total: number;
   finished: number;
+  /** Step id → how many items of this run are waiting their turn for it (the queue in front of its box). */
+  queued: Record<string, number>;
   /** What is running now, with the latest line of its output and, when that line counts ("944/1647"), how far. */
   running: {
     item: string | null;
@@ -94,7 +96,7 @@ export function computeState(config: Config): State {
     for (const step of config.steps) {
       const doneAt = step.done ? mtime(join(dir, fill(step.done, id))) : null;
       const attempt = last.get(`${id}\u0000${step.id}`);
-      const st = stepState(doneAt, attempt, lock, prevDone);
+      const st = stepState(doneAt, attempt, lock, prevDone, step.done !== null);
       steps[step.id] = st;
       counts[step.id][st.status]++;
       if (doneAt !== null) prevDone = doneAt;
@@ -125,7 +127,7 @@ export function computeState(config: Config): State {
     counts,
     after,
     find: attemptOnly(last.get("\u0000find"), lock),
-    run: currentRun(dir, runs, lock),
+    run: currentRun(config, new Map(items.map((i) => [i.id, i])), runs, lock),
   };
 }
 
@@ -134,12 +136,15 @@ function stepState(
   attempt: Attempt | undefined,
   lock: Lock | null,
   prevDone: number | null,
+  hasDoneFile: boolean,
 ): StepState {
   const base = { ms: null, error: null, runId: null, note: null, retryAfter: null };
   // a later attempt than the done file decides; otherwise the file does
   if (attempt && (doneAt === null || attempt.t > doneAt + SLACK_MS)) {
     const st = attemptOnly(attempt, lock);
-    if (st.status === "done" && doneAt === null) return st; // a step without a done file
+    // "done" in the log counts only for a step without a done file: with one, the file is the truth (if it
+    // was deleted since, the work is gone and the step is to do again)
+    if (st.status === "done" && doneAt === null && !hasDoneFile) return st;
     if (st.status !== "done") return st;
   }
   if (doneAt !== null) {
@@ -202,7 +207,13 @@ function foundTitles(runs: Run[]): Map<string, string> {
   return map;
 }
 
-function currentRun(dir: string, runs: Run[], lock: Lock | null): CurrentRun | null {
+function currentRun(
+  config: Config,
+  byId: Map<string, ItemState>,
+  runs: Run[],
+  lock: Lock | null,
+): CurrentRun | null {
+  const { dir } = config;
   if (!lock) return null;
   const run = runs.find((r) => r.info.runId === lock.runId);
   if (!run) return null;
@@ -214,12 +225,22 @@ function currentRun(dir: string, runs: Run[], lock: Lock | null): CurrentRun | n
     else open.delete(key);
   }
   const plan = run.events.find((e) => e.step === PLAN)?.plan;
+  // waiting for a step: in this run, not finished with it, not running, and that step is next for it
+  const ended = new Set(run.events.filter((e) => e.step === ITEM_END).map((e) => e.item));
+  const busy = new Set([...open.values()].map((o) => o.item));
+  const queued: Record<string, number> = {};
+  for (const id of plan ?? []) {
+    if (ended.has(id) || busy.has(id)) continue;
+    const next = config.steps[nextStepIndex(byId.get(id), config)];
+    if (next) queued[next.id] = (queued[next.id] ?? 0) + 1;
+  }
   return {
     runId: run.info.runId,
     by: run.info.by,
     started: run.info.started,
     total: plan?.length ?? 0,
     finished: run.events.filter((e) => e.step === ITEM_END).length,
+    queued,
     running: [...open.values()].map((o) => {
       const printed = outputNow(logFile(dir, run.info.runId, o.item ?? undefined, o.step));
       // what the command reported (exact) wins over a count guessed from its printed line
@@ -307,4 +328,19 @@ function mtime(file: string): number | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Where an item goes next: its first step not done (past the end when all are), or, when that step failed
+ * and says retryFrom, that earlier step. The runner starts items there; the window shows the queues with it.
+ */
+export function nextStepIndex(item: ItemState | undefined, config: Config): number {
+  if (!item) return 0;
+  if (item.status === "done") return config.steps.length;
+  const i = config.steps.findIndex((s) => item.steps[s.id]?.status !== "done");
+  if (i < 0) return config.steps.length;
+  const step = config.steps[i];
+  if (item.steps[step.id]?.status === "failed" && step.retryFrom)
+    return config.steps.findIndex((s) => s.id === step.retryFrom);
+  return i;
 }

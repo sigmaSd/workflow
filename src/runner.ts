@@ -57,6 +57,24 @@ export function activeRun(dir: string): RunHandle | undefined {
   return active.get(dir);
 }
 
+/** The project folders with a run going in this process (the window asks before quitting over them). */
+export function activeRunDirs(): string[] {
+  return [...active.keys()];
+}
+
+/**
+ * Stops every run of this process and waits until their commands are gone (at most `timeoutMs`: a command
+ * that ignores TERM is killed 5 s after it anyway). For quitting: the next Start picks up where they stopped.
+ */
+export async function stopAll(timeoutMs = 8000): Promise<void> {
+  const runs = [...active.values()];
+  for (const r of runs) r.stop();
+  await Promise.race([
+    Promise.all(runs.map((r) => r.finished)),
+    new Promise((resolve) => setTimeout(resolve, timeoutMs).unref()),
+  ]);
+}
+
 /** Starts a run, or returns the lock of the run already going in this project. */
 export function startRun(config: Config, req: RunRequest): RunHandle | { busy: Lock } {
   const { dir } = config;
@@ -131,7 +149,8 @@ async function go(
 ): Promise<void> {
   const { config, runId } = ctx;
   const { dir, steps } = config;
-  const byId = new Map(computeState(config).items.map((i) => [i.id, i]));
+  const before = computeState(config);
+  const byId = new Map(before.items.map((i) => [i.id, i]));
 
   let ids: string[];
   if (req.afterFrom) {
@@ -196,11 +215,21 @@ async function go(
   // the items flow like an assembly line (one at Extract while the next is at Fetch)
   await Promise.all(ids.map(runItem));
 
-  if (!anyFinished || ctx.stopped()) {
+  const skipAll = () => {
     for (const a of config.after) appendEvent(dir, runId, { t: Date.now(), step: a.id, event: "skipped" });
-    return;
-  }
-  await runAfter(ctx, config.after, afterOn, null);
+  };
+  if (ctx.stopped()) return skipAll();
+  if (anyFinished) return runAfter(ctx, config.after, afterOn, null);
+  // nothing new finished, but Start also finishes what was cut short: a ticked end step whose last attempt
+  // failed or was stopped (a build interrupted), and the ticked ones after it
+  const redo =
+    req.items === "start"
+      ? config.after.findIndex((a) => afterOn[a.id] && before.after[a.id]?.status === "failed")
+      : -1;
+  if (redo < 0) return skipAll();
+  for (const a of config.after.slice(0, redo))
+    appendEvent(dir, runId, { t: Date.now(), step: a.id, event: "skipped" });
+  await runAfter(ctx, config.after.slice(redo), afterOn, null);
 }
 
 /** The steps at the end, in order: those switched on (and `force`, the one asked for by name); a failure ends them. */

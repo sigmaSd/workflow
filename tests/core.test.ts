@@ -415,3 +415,39 @@ test("state: a step whose done file was deleted is to do again, whatever the log
   const one = computeState(config).items.find((i) => i.id === "one")!;
   expect(one).toMatchObject({ status: "todo", at: "b" });
 });
+
+test("run: Start redoes an end step that failed or was stopped, even with nothing new", async () => {
+  const dir = project({
+    name: "redo-end",
+    items: ["out/{id}"],
+    steps: [{ id: "make", run: "mkdir -p out && touch out/{id}", done: "out/{id}" }],
+    // the build fails the first time (a marker file), then works
+    after: [{ id: "build", run: "[ -e tried ] || { touch tried; exit 1; }; touch built" }],
+  });
+  const config = loadConfig(dir);
+  await finish(startRun(config, { items: ["x"], by: "terminal" }));
+  expect(computeState(config).after.build.status).toBe("failed");
+  await finish(startRun(config, { items: "start", by: "terminal" })); // nothing new to do
+  expect(existsSync(join(dir, "built"))).toBe(true);
+  expect(computeState(config).after.build.status).toBe("done");
+  await finish(startRun(config, { items: "start", by: "terminal" })); // and not again once it worked
+  expect(readRuns(dir)[0].events.find((e) => e.step === "build")?.event).toBe("skipped");
+});
+
+test("run: stopAll ends the runs of this process and their commands", async () => {
+  const { stopAll, activeRunDirs } = await import("../src/runner.ts");
+  const dir = project({
+    name: "quit",
+    items: ["out/{id}"],
+    steps: [{ id: "slow", run: "sleep 30; touch out/{id}", done: "out/{id}" }],
+  });
+  const config = loadConfig(dir);
+  startRun(config, { items: ["q"], by: "window" });
+  await new Promise((r) => setTimeout(r, 300));
+  expect(activeRunDirs()).toContain(dir);
+  const t0 = Date.now();
+  await stopAll();
+  expect(Date.now() - t0).toBeLessThan(4000);
+  expect(activeRunDirs()).not.toContain(dir);
+  expect(computeState(config).items[0].steps.slow).toMatchObject({ status: "failed", error: "stopped" });
+});

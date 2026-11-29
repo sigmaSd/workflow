@@ -14,6 +14,10 @@ anywhere else (a terminal, a timer, another tool).
 | **Result** | the exit code: `0` done, `75` waiting (not ready yet: tried again later, not an error), anything else failed; the last lines it printed become the error shown |
 | **Files** | the step's `done` file says it is done (whoever ran it); its declared `outputs` are shown in the item's trail |
 
+**Write the `done` file last** (or write it under another name and rename it at the end). Workflow trusts it:
+if the step is interrupted after writing it, the step looks done although its work isn't. If the file is
+deleted later, the step is to do again.
+
 `PYTHONUNBUFFERED=1` is set, so Python tools print each line as it comes rather than at the end.
 
 ## The optional API

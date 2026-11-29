@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { entryAddress, start } from "../../app/server.ts";
 import { cookieName } from "../../src/guard.ts";
 import { APP_DIR } from "../../src/paths.ts";
+import { activeRunDirs, stopAll } from "../../src/runner.ts";
 import { useShell } from "../../src/shell.ts";
 import { appMenu } from "./menu.ts";
 import { focusWindow, openWindow } from "./windows.ts";
@@ -60,8 +61,28 @@ function journal() {
   }
 }
 
+/**
+ * Closing the window while a run goes would leave its commands (a model, a download) running unseen: ask
+ * first, and stop them cleanly when the answer is yes. The next Start picks up where they stopped.
+ */
+function askBeforeClosing(win: BrowserWindow, e: Electron.Event): void {
+  const dirs = activeRunDirs();
+  if (quitting || !dirs.length) return;
+  e.preventDefault();
+  const choice = dialog.showMessageBoxSync(win, {
+    type: "question",
+    buttons: ["Stop the run and quit", "Keep Workflow open"],
+    defaultId: 1,
+    cancelId: 1,
+    message: "A run is going",
+    detail: `In ${dirs.map((d) => d.split("/").pop()).join(", ")}. Quitting stops it; Start picks up where it stopped.`,
+  });
+  if (choice === 0) app.quit(); // before-quit stops the runs
+}
+
 function createWindow(origin: string) {
   const win = openWindow(origin, ICON); // windows.ts: our own title bar, locked down, remembered place
+  win.on("close", (e) => askBeforeClosing(win, e));
   win.on("closed", () => {
     mainWindow = null;
     if (!quitting) app.quit(); // closing the window ends the app
@@ -101,10 +122,20 @@ async function main() {
     sameSite: "strict",
   });
 
-  app.on("before-quit", () => {
+  // however the app ends (the window, the menu, the session logging out): the runs' commands end with it
+  let runsStopped = false;
+  app.on("before-quit", (e) => {
     quitting = true;
+    if (!runsStopped && activeRunDirs().length) {
+      e.preventDefault();
+      runsStopped = true;
+      void stopAll().finally(() => app.quit());
+      return;
+    }
     void served.close();
   });
+  for (const sig of ["SIGTERM", "SIGINT"] as const)
+    process.on(sig, () => void stopAll().finally(() => app.exit(0)));
   app.on("second-instance", () => {
     if (!mainWindow) mainWindow = createWindow(served.origin);
     focusWindow(mainWindow);

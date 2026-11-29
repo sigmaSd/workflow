@@ -48,14 +48,20 @@ export type RunEvent = {
   note?: string;
   retryAfter?: number;
   outputs?: { label: string; file: string }[];
+  /** The command reported the item gone (and it was set aside): why. */
+  gone?: string;
+  /** On an "_also" event: the end step asked for. */
+  after?: string;
 };
 
 /**
- * Bookkeeping steps, not real ones: "_plan" (the run's items, once known) and "_item" (an item left the
- * run: its outcome is the event). They give the window its progress bar.
+ * Bookkeeping steps, not real ones: "_plan" (the run's items, once known), "_item" (an item left the
+ * run: its outcome is the event) and "_also" (below). They give the window its progress bar.
  */
 export const PLAN = "_plan";
 export const ITEM_END = "_item";
+/** An end step asked for during the run (Run now, RunHandle.alsoAfter): which, in `after`. */
+export const ALSO_AFTER = "_also";
 
 export type Run = { info: RunInfo; events: RunEvent[]; ended: number | null };
 

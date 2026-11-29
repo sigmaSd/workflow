@@ -1,17 +1,32 @@
 // Where every item stands, worked out from scratch each time (docs/design.md, "State, derived each time"):
 // the steps' `done` files say what is done — whoever did it, the window, a terminal or the evening timer —
-// and the run log says what is running, waiting or failed since. Nothing here is stored.
+// and the run log says what is running, waiting or failed since. Nothing here is stored, except which items
+// were set aside (aside.ts), which the user decides.
 
 import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type Config, fill, ID_RE, listIds } from "./config.ts";
+import { type Aside, readAside } from "./aside.ts";
 import { eventsFile, readReported } from "./events.ts";
-import { ITEM_END, type Lock, logFile, PLAN, readLock, readRuns, type Run, type RunEvent } from "./runlog.ts";
+import {
+  ALSO_AFTER,
+  ITEM_END,
+  type Lock,
+  logFile,
+  PLAN,
+  readLock,
+  readRuns,
+  type Run,
+  type RunEvent,
+} from "./runlog.ts";
 
-export type Status = "done" | "stale" | "running" | "waiting" | "failed" | "todo";
+/** Where an item stands at one step. */
+export type StepStatus = "done" | "stale" | "running" | "waiting" | "failed" | "todo";
+/** Where an item stands as a whole: a step's status, or "aside" when it was set aside (aside.ts). */
+export type Status = StepStatus | "aside";
 
 export type StepState = {
-  status: Status;
+  status: StepStatus;
   /** When it got this status (the done file's time, or the run event's). */
   at: number | null;
   ms: number | null;
@@ -26,8 +41,13 @@ export type StepState = {
 export type ItemState = {
   id: string;
   title: string;
-  /** The item as a whole: "done" once every step is done, else the status of its first step that isn't. */
+  /**
+   * The item as a whole: "done" once every step is done, else the status of its first step that isn't;
+   * "aside" when it was set aside (unless it is running now: a run that named it).
+   */
   status: Status;
+  /** Why and when it was set aside, and by whom ("you", or a step whose command reported it gone). */
+  aside: Aside | null;
   /** The step that status comes from (null when done). */
   at: string | null;
   steps: Record<string, StepState>;
@@ -37,9 +57,13 @@ export type ItemState = {
   touched: number;
 };
 
-export type Counts = Record<Status, number>;
+/** How many items stand where at a step. Set-aside items aren't counted: they left the pipeline. */
+export type Counts = Record<StepStatus, number>;
 
 export type AfterState = StepState;
+
+/** The source's last run, and the ids it found then (minus those set aside since): "N new" on its box. */
+export type FindState = StepState & { found: string[] };
 
 export type CurrentRun = {
   runId: string;
@@ -50,6 +74,8 @@ export type CurrentRun = {
   finished: number;
   /** Step id → how many items of this run are waiting their turn for it (the queue in front of its box). */
   queued: Record<string, number>;
+  /** End steps asked for during this run (Run now): they run at its end, switched on or not. */
+  alsoAfter: string[];
   /** What is running now, with the latest line of its output and, when that line counts ("944/1647"), how far. */
   running: {
     item: string | null;
@@ -65,7 +91,7 @@ export type State = {
   items: ItemState[];
   counts: Record<string, Counts>;
   after: Record<string, AfterState>;
-  find: AfterState;
+  find: FindState;
   run: CurrentRun | null;
 };
 
@@ -79,6 +105,7 @@ export function computeState(config: Config): State {
   const lock = readLock(dir);
   const last = lastAttempts(runs);
   const titles = foundTitles(runs);
+  const aside = readAside(dir);
 
   const ids = new Set<string>();
   for (const t of config.items) for (const id of listIds(dir, t)) ids.add(id);
@@ -98,21 +125,25 @@ export function computeState(config: Config): State {
       const attempt = last.get(`${id}\u0000${step.id}`);
       const st = stepState(doneAt, attempt, lock, prevDone, step.done !== null);
       steps[step.id] = st;
-      counts[step.id][st.status]++;
       if (doneAt !== null) prevDone = doneAt;
       touched = Math.max(touched, st.at ?? 0);
     }
+    // set aside: out of the counts (its red leaves the boxes), unless a run that named it is at it now
+    const running = Object.values(steps).some((st) => st.status === "running");
+    const setAside = running ? null : (aside[id] ?? null);
+    if (!setAside) for (const step of config.steps) counts[step.id][steps[step.id].status]++;
     // done only when every step is: an item imported with just its last file (old episodes) is still to do
     const first = config.steps.find((s) => steps[s.id].status !== "done") ?? null;
     items.push({
       id,
       title: readTitle(config, id) ?? titles.get(id) ?? "",
+      aside: aside[id] ?? null,
       note:
         [...config.steps]
           .reverse()
           .map((s) => steps[s.id].note)
           .find((n) => n) ?? null,
-      status: first ? steps[first.id].status : "done",
+      status: setAside ? "aside" : first ? steps[first.id].status : "done",
       at: first?.id ?? null,
       steps,
       touched,
@@ -126,7 +157,10 @@ export function computeState(config: Config): State {
     items,
     counts,
     after,
-    find: attemptOnly(last.get("\u0000find"), lock),
+    find: {
+      ...attemptOnly(last.get("\u0000find"), lock),
+      found: (lastFound(runs) ?? []).filter((id) => !aside[id]),
+    },
     run: currentRun(config, new Map(items.map((i) => [i.id, i])), runs, lock),
   };
 }
@@ -174,7 +208,7 @@ function attemptOnly(a: Attempt | undefined, lock: Lock | null): AfterState {
       retryAfter: null,
     };
   }
-  const status: Status = a.event === "skipped" ? "todo" : a.event;
+  const status: StepStatus = a.event === "skipped" ? "todo" : a.event;
   return {
     status,
     at: a.t,
@@ -198,6 +232,14 @@ function lastAttempts(runs: Run[]): Map<string, Attempt> {
     }
   }
   return map;
+}
+
+/** The ids the source printed the last time it finished (null: it never did). */
+function lastFound(runs: Run[]): string[] | null {
+  for (const run of runs)
+    for (const e of [...run.events].reverse())
+      if (e.step === "find" && e.found) return e.found.map((f) => f.id);
+  return null;
 }
 
 function foundTitles(runs: Run[]): Map<string, string> {
@@ -241,6 +283,7 @@ function currentRun(
     total: plan?.length ?? 0,
     finished: run.events.filter((e) => e.step === ITEM_END).length,
     queued,
+    alsoAfter: run.events.filter((e) => e.step === ALSO_AFTER && e.after).map((e) => e.after!),
     running: [...open.values()].map((o) => {
       const printed = outputNow(logFile(dir, run.info.runId, o.item ?? undefined, o.step));
       // what the command reported (exact) wins over a count guessed from its printed line

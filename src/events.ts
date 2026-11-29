@@ -5,6 +5,7 @@
 //   {"type":"note","text":"26 Q&As"}
 //   {"type":"waiting","reason":"YouTube is limiting requests","retryAfter":1795950000000}
 //   {"type":"output","label":"Saved Q&As","file":"data/episodes/abc.json"}
+//   {"type":"gone","reason":"the live was deleted"}
 // A command that writes nothing there still works: exit codes, printed lines and declared outputs cover it.
 
 import { readFileSync } from "node:fs";
@@ -19,6 +20,11 @@ export type Reported = {
   waiting: { reason: string; retryAfter: number | null } | null;
   /** Files the command pointed at, relative to the project (only ones inside it). */
   outputs: { label: string; file: string }[];
+  /**
+   * The item isn't worth pursuing (the video was deleted, it isn't an episode after all): once the step ends,
+   * whatever its exit code, the runner sets the item aside with this reason (aside.ts).
+   */
+  gone: { reason: string } | null;
 };
 
 export function eventsFile(dir: string, runId: string, item: string | undefined, step: string): string {
@@ -47,7 +53,7 @@ const REASON_MAX = 500;
 
 /** What a command reported so far (each kind: the latest one wins; outputs: the latest per label). */
 export function readReported(file: string, projectDir: string): Reported {
-  const out: Reported = { progress: null, note: null, waiting: null, outputs: [] };
+  const out: Reported = { progress: null, note: null, waiting: null, outputs: [], gone: null };
   let text: string;
   try {
     text = readFileSync(file, "utf8");
@@ -74,6 +80,8 @@ export function readReported(file: string, projectDir: string): Reported {
         reason: e.reason.slice(0, REASON_MAX),
         retryAfter: typeof e.retryAfter === "number" && Number.isFinite(e.retryAfter) ? e.retryAfter : null,
       };
+    else if (e.type === "gone" && typeof e.reason === "string")
+      out.gone = { reason: e.reason.slice(0, REASON_MAX) };
     else if (e.type === "output" && typeof e.label === "string" && typeof e.file === "string") {
       const file = insideProject(projectDir, e.file);
       if (file) outputs.set(e.label.slice(0, 80), file);

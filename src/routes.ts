@@ -1,6 +1,6 @@
 // The window's API (docs/design.md, "Server and window"), as web-standard Request → Response handlers.
 // src/api.ts mounts it behind the guard; what it needs from outside (the data folder, the version, the
-// shell's folder picker) is passed in, so tests drive it without Electron or a server.
+// shell's folder picker and file opener) is passed in, so tests drive it without Electron or a server.
 //
 // Projects: only folders the user opened are served (the recent list), and nothing runs until the user has
 // trusted that exact workflow.json (its hash): its commands run as the user, like an npm script.
@@ -17,7 +17,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { type Command, commandsOf, type Config, ConfigError, fill, ID_RE, loadConfig } from "./config.ts";
+import { ASIDE_REASON_MAX, bringBack, readAside, setAside } from "./aside.ts";
+import {
+  type Command,
+  commandsOf,
+  CONFIG_FILE,
+  type Config,
+  ConfigError,
+  fill,
+  ID_RE,
+  loadConfig,
+} from "./config.ts";
 import { logFile, readLock, readRuns, readSettings, writeSettings } from "./runlog.ts";
 import { activeRun, type RunRequest, startRun } from "./runner.ts";
 import { cleanValue, effective } from "./settings.ts";
@@ -30,6 +40,8 @@ export type RoutesOptions = {
   version: string;
   /** Asks the user for a folder (Electron's dialog); null when cancelled or without a window. */
   pickFolder: () => Promise<string | null>;
+  /** Opens a file in the user's default app for it (Electron's shell.openPath); false when it can't. */
+  openPath: (file: string) => Promise<boolean>;
   /** How often the live view looks for changes (ms). */
   pollMs?: number;
 };
@@ -206,6 +218,12 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         const afterFrom = str(body.afterFrom);
         if (afterFrom) {
           if (!p.config.after.some((a) => a.id === afterFrom)) return json({ error: "bad run request" }, 400);
+          // during this app's run: that run does it at its end (a run from a terminal can't be asked: busy)
+          const going = activeRun(p.config.dir);
+          if (going)
+            return going.alsoAfter(afterFrom)
+              ? json({ added: true, runId: going.runId })
+              : json({ busy: readLock(p.config.dir) }, 409);
           const h = startRun(p.config, { items: [], afterFrom, by: "window" });
           return "busy" in h ? json({ busy: h.busy }, 409) : json({ runId: h.runId });
         }
@@ -243,6 +261,32 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         }
         return json({ ok: true });
       }
+      case "POST /api/open": {
+        // workflow.json, or a step's script (config.ts: declared, or found in its command), never another file
+        const p = project(str(body.dir));
+        if (p instanceof Response) return p;
+        const step = str(body.step);
+        const file = step === null ? CONFIG_FILE : scriptOf(p.config, step);
+        const rel = file && insideProject(p.config.dir, file);
+        if (!rel) return json({ error: "no such script" }, 404);
+        return json({ opened: await opts.openPath(join(p.config.dir, rel)), file: rel });
+      }
+      case "POST /api/aside":
+      case "POST /api/aside/undo": {
+        const p = project(str(body.dir));
+        if (p instanceof Response) return p;
+        const ids = body.ids;
+        if (!Array.isArray(ids) || !ids.length || !ids.every((i) => typeof i === "string" && ID_RE.test(i)))
+          return json({ error: "bad ids" }, 400);
+        if (route === "POST /api/aside/undo") bringBack(p.config.dir, ids as string[]);
+        else {
+          const reason = body.reason ?? "";
+          if (typeof reason !== "string" || reason.length > ASIDE_REASON_MAX)
+            return json({ error: "bad reason" }, 400);
+          setAside(p.config.dir, ids as string[], reason, "you");
+        }
+        return json({ ok: true });
+      }
       case "POST /api/settings": {
         const p = project(str(body.dir));
         if (p instanceof Response) return p;
@@ -259,22 +303,37 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
 
 /** Everything the window shows for a project. */
 function snapshot(config: Config, trusted: boolean, previous: Command[] | null) {
+  const state = computeState(config);
   return {
     project: {
       dir: config.dir,
       name: config.name,
       noun: config.item.noun,
+      // script: whether its box offers "Script" (POST /api/open opens it)
       find: config.find
-        ? { label: config.find.label, hint: config.find.hint, about: config.find.about }
+        ? {
+            label: config.find.label,
+            hint: config.find.hint,
+            about: config.find.about,
+            script: config.find.script !== null,
+          }
         : null,
-      steps: config.steps.map(({ id, label, hint, about, outputs }) => ({
+      steps: config.steps.map(({ id, label, hint, about, outputs, retryFrom, script }) => ({
         id,
         label,
         about,
         hint,
         outputs: outputs.map((o) => o.label),
+        retryFrom,
+        script: script !== null,
       })),
-      after: config.after.map(({ id, label, hint, about }) => ({ id, label, hint, about })),
+      after: config.after.map(({ id, label, hint, about, script }) => ({
+        id,
+        label,
+        hint,
+        about,
+        script: script !== null,
+      })),
       settings: config.settings,
       trusted,
       hash: config.hash,
@@ -282,7 +341,9 @@ function snapshot(config: Config, trusted: boolean, previous: Command[] | null) 
       changes: trusted ? null : changes(previous, commandsOf(config)),
     },
     settings: effective(config, readSettings(config.dir)),
-    state: computeState(config),
+    state,
+    // the run going is this process's own: Run now on an end box can join it (RunHandle.alsoAfter)
+    runHere: !!state.run && activeRun(config.dir)?.runId === state.run.runId,
   };
 }
 
@@ -304,6 +365,12 @@ export function changes(before: Command[] | null, now: Command[]) {
   return list;
 }
 
+/** The script of a step (an item step, "find", or an end step), if it has one. */
+function scriptOf(config: Config, step: string): string | null {
+  if (step === "find") return config.find?.script ?? null;
+  return [...config.steps, ...config.after].find((s) => s.id === step)?.script ?? null;
+}
+
 /** The files a step's command reported for an item, from its latest attempt that reported any. */
 function reportedOutputs(runs: ReturnType<typeof readRuns>, id: string, step: string) {
   for (const run of runs)
@@ -320,6 +387,7 @@ function trail(config: Config, id: string) {
     id,
     title: state?.title ?? "",
     status: state?.status ?? "todo",
+    aside: state?.aside ?? readAside(config.dir)[id] ?? null,
     steps: config.steps.map((step) => {
       const attempts: {
         runId: string;

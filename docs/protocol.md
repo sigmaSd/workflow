@@ -42,14 +42,16 @@ With these, a command doesn't even need `{id}`: `"run": "node pipeline/fetch.ts"
 {"type":"note","text":"26 Q&As"}
 {"type":"waiting","reason":"YouTube is limiting requests","retryAfter":1795950000000}
 {"type":"output","label":"Saved Q&As","file":"data/episodes/abc.json"}
+{"type":"gone","reason":"the live was deleted"}
 ```
 
 | Type | Fields | In the window |
 |---|---|---|
 | `progress` | `done`, `total` (whole numbers), `label` | an exact progress bar in the run bar (instead of one guessed from the printed line) |
-| `note` | `text` (up to 200 characters) | next to the step in the item's trail, and next to the item in the list (its latest step's note) |
+| `note` | `text` (up to 200 characters) | next to the step in the item's trail, and next to the item in the list (its latest step's note); the source's (find) and the end steps' on their box |
 | `waiting` | `reason`, `retryAfter` (ms since 1970, optional) | then exit 75: the item shows as waiting with this reason instead of the log's last lines, and when to try again |
 | `output` | `label`, `file` (inside the project) | the file in the item's trail, under the declared outputs; a path outside the project is ignored |
+| `gone` | `reason` | the item isn't worth pursuing (deleted at the source, not what it seemed): once the step ends, whatever its exit code, Workflow sets it aside with this reason and it goes no further. It stops counting on the boxes and Start leaves it alone, until the user brings it back |
 
 For each type the latest line wins (outputs: the latest per label). Lines that aren't JSON are skipped, so a
 half-written line never breaks anything. Writing nothing is fine.
@@ -59,15 +61,17 @@ half-written line never breaks anything. Writing nothing is fine.
 Copy it into your project (one file, no dependencies, Node 24):
 
 ```ts
-import { item, note, output, progress, waiting, WAIT } from "./workflow.ts";
+import { gone, item, note, output, progress, waiting, WAIT } from "./workflow.ts";
 
 progress(16, 1647, "embedding");                  // as often as you like: at most 4 a second are written
 note("26 Q&As");
 output("Saved Q&As", `data/episodes/${item}.json`);
 waiting("YouTube is limiting requests", { retryAfterSeconds: 3 * 3600 });
 process.exit(WAIT);
+// or: this one isn't worth pursuing (the exit code doesn't matter then)
+gone("the live was deleted");
 ```
 
 Outside Workflow (no `WORKFLOW_EVENTS`), the same calls print a readable line on stderr instead (`embedding:
-16/1647`, `waiting: …`), and stdout stays the script's own. Any language can do the same: append a JSON line
+16/1647`, `waiting: …`, `gone: …`), and stdout stays the script's own. Any language can do the same: append a JSON line
 to the file named in `WORKFLOW_EVENTS` when it is set.

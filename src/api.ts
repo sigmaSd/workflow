@@ -1,10 +1,11 @@
 // The window's API: every /api/* request, once the guard (src/guard.ts, in app/server.ts) let it through.
 // Web-standard Request in, Response out; undefined: no such route (the server answers 404).
-// The routes themselves are in src/routes.ts; here they get the app's data folder, version and folder picker.
+// The routes themselves are in src/routes.ts; here they get the app's data folder, version, folder picker and
+// file opener.
 
 import { DATA_DIR } from "./paths.ts";
 import { createRoutes } from "./routes.ts";
-import { appVersion, pickFolder } from "./shell.ts";
+import { appVersion, openPath, pickFolder } from "./shell.ts";
 
 const routes = createRoutes({
   dataDir: DATA_DIR,
@@ -12,6 +13,7 @@ const routes = createRoutes({
     return appVersion(); // read at each call: the shell sets it after this module loads
   },
   pickFolder,
+  openPath,
 });
 
 export function handle(request: Request): Promise<Response | undefined> {

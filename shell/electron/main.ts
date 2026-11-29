@@ -1,8 +1,9 @@
 // Workflow in Electron: the shell around the server. The server runs here, in the main process (a small app:
 // app/server.ts on 127.0.0.1, a free port), and only Workflow's window may talk to it: the cookie of
 // src/guard.ts is set here, in the window's session. The page is the server's, as in a browser; no preload.
-// What only Electron can do (the folder dialog) and what only it knows (the version) are handed to the server
-// as src/shell.ts's Shell. All the Electron code is in this folder; the rest of the app doesn't know it's there.
+// What only Electron can do (the folder dialog, opening a file in its app) and what only it knows (the
+// version) are handed to the server as src/shell.ts's Shell. All the Electron code is in this folder; the rest
+// of the app doesn't know it's there.
 //
 //   --dev        print a link that opens the page in a normal browser (this launch's key, for testing)
 //   --no-window  start without opening the window (testing; stop it with Ctrl+C)
@@ -12,7 +13,7 @@
 // Development is `vp run dev` (build, pack, start with --dev): a change needs a new one — the server is
 // bundled into this main process, so it can't restart on its own. Live edits to the page: `vp dev`.
 
-import { app, type BrowserWindow, dialog, Menu, session } from "electron";
+import { app, type BrowserWindow, dialog, Menu, session, shell } from "electron";
 import { createWriteStream, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { entryAddress, start } from "../../app/server.ts";
@@ -110,6 +111,10 @@ async function main() {
         ? await dialog.showOpenDialog(mainWindow, options)
         : await dialog.showOpenDialog(options);
       return r.canceled ? null : (r.filePaths[0] ?? null);
+    },
+    // a step's script or workflow.json, in the user's default app for it (their editor); "" means it opened
+    async openPath(file) {
+      return (await shell.openPath(file)) === "";
     },
   });
 

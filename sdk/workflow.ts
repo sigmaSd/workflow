@@ -1,16 +1,17 @@
 // Workflow's optional API for a step's script (docs/protocol.md in the Workflow repository). Copy this one
 // file into your project; it has no dependencies and needs Node 24 (type stripping) or any TypeScript setup.
 //
-//   import { item, note, output, progress, waiting, WAIT } from "./workflow.ts";
+//   import { gone, item, note, output, progress, waiting, WAIT } from "./workflow.ts";
 //   progress(16, 1647, "embedding");
 //   note("26 Q&As");
 //   output("Saved Q&As", `data/episodes/${item}.json`);
 //   waiting("YouTube is limiting requests", { retryAfterSeconds: 3 * 3600 }); process.exit(WAIT);
+//   gone("the live was deleted"); process.exit(0);
 //
 // Under Workflow (WORKFLOW_EVENTS is set), each call appends one JSON line to that file, which the window
-// reads: an exact progress bar, a short result next to the step, when to retry, files to show. Anywhere else
-// (a terminal, a timer, another tool), the same calls print a readable line on stderr instead, so the script
-// behaves the same with or without Workflow.
+// reads: an exact progress bar, a short result next to the step, when to retry, files to show, an item to set
+// aside. Anywhere else (a terminal, a timer, another tool), the same calls print a readable line on stderr
+// instead, so the script behaves the same with or without Workflow.
 
 import { appendFileSync } from "node:fs";
 
@@ -66,4 +67,13 @@ export function waiting(reason: string, opts: { retryAfterSeconds?: number } = {
 /** A file this step wrote that is worth looking at (a path inside the project), shown in the item's trail. */
 export function output(label: string, file: string): void {
   emit({ type: "output", label, file }, `${label}: ${file}`);
+}
+
+/**
+ * This item isn't worth pursuing (the video was deleted, it isn't an episode after all). Once the step ends,
+ * whatever its exit code, Workflow sets the item aside with this reason: it stops counting as failed or to
+ * do, and Start leaves it alone until the user brings it back.
+ */
+export function gone(reason: string): void {
+  emit({ type: "gone", reason }, `gone: ${reason}`);
 }

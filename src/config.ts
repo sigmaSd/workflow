@@ -2,8 +2,9 @@
 // of the app (state.ts, runner.ts, the window) can trust its shape. docs/design.md explains every field.
 
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, normalize, sep } from "node:path";
+import { insideProject } from "./events.ts";
 
 /** One file a step writes, shown in the item's trail. */
 export type Output = { label: string; file: string };
@@ -27,6 +28,8 @@ export type Step = {
    * of a model's reply fails the same way until the reply is made again). Null: this step itself.
    */
   retryFrom: string | null;
+  /** The file to open from its box ("Script"): workflow.json's `script`, else found in `run` (scriptIn). */
+  script: string | null;
 };
 
 /**
@@ -40,6 +43,7 @@ export type AfterStep = {
   about: string;
   run: string;
   on: boolean;
+  script: string | null;
 };
 
 /** One choice of a "choice" setting: picking it sets these environment variables for every command. */
@@ -94,7 +98,7 @@ export type Config = {
   /** Path templates where existing items are found ({id} = one path segment). */
   items: string[];
   /** The workflow's source: a command printing new item ids, shown as the first box under its own label. */
-  find: { run: string; label: string; hint: string; about: string } | null;
+  find: { run: string; label: string; hint: string; about: string; script: string | null } | null;
   steps: Step[];
   after: AfterStep[];
   settings: Setting[];
@@ -138,6 +142,9 @@ export function loadConfig(dir: string): Config {
   const problems: string[] = [];
   const config = parse(raw, problems);
   if (problems.length || !config) throw new ConfigError(file, problems);
+  // each step's script, as a file that exists now (a declared one that doesn't: none, rather than a dead link)
+  for (const s of [config.find, ...config.steps, ...config.after])
+    if (s) s.script = s.script !== null ? existingFile(dir, s.script) : scriptIn(dir, s.run);
   return {
     ...config,
     dir,
@@ -243,6 +250,7 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
         label: str(raw.find.label) ? raw.find.label : "Find",
         hint: str(raw.find.hint) ? raw.find.hint : "",
         about: str(raw.find.about) ? raw.find.about : "",
+        script: scriptField(raw.find.script, "find.script", problems),
       };
     else problems.push(`"find" needs "run"`);
   }
@@ -315,6 +323,7 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
         run: String(s.run ?? ""),
         done,
         outputs,
+        script: scriptField(s.script, `${where}.script`, problems),
       });
     }
 
@@ -346,6 +355,7 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
         about: str(s.about) ? s.about : "",
         run: String(s.run ?? ""),
         on: s.on !== false,
+        script: scriptField(s.script, `${where}.script`, problems),
       });
     }
 
@@ -401,6 +411,55 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
     }
 
   return { name, item: { noun, title }, items, find, steps, after, settings };
+}
+
+/** `"script": "pipeline/fetch.ts"` on a step: a path inside the project, or absent. */
+function scriptField(v: unknown, where: string, problems: string[]): string | null {
+  if (v === undefined) return null;
+  if (!str(v)) {
+    problems.push(`${where} must be a path`);
+    return null;
+  }
+  return checkPath(v, where, problems) ? v : null;
+}
+
+/** Programs that run the file named after them (`node pipeline/fetch.ts`): their argument is the script. */
+const RUNNERS = new Set(
+  "node bun deno tsx ts-node python python3 uv uvx ruby perl php sh bash zsh fish npx pnpx bunx pnpm npm yarn exec env time nice nohup run".split(
+    " ",
+  ),
+);
+
+/**
+ * The script a step's command runs, when it names one in the project: in each simple command (split at `;`,
+ * `&&`, `||`, `|`), the command itself if it is a file (`scripts/extract.sh {id}`), or the first file given
+ * to a program that runs files (`node pipeline/fetch.ts {id}`, `uv run tools/x.py`). Another program ends the
+ * search in that command: `touch built` or `git add data` name files that aren't scripts; `pnpm -s build`
+ * names none.
+ */
+export function scriptIn(dir: string, run: string): string | null {
+  for (const part of run.split(/;|&&|\|\||\||\n|\(|\)/)) {
+    for (const raw of part.trim().split(/\s+/)) {
+      const word = raw.replace(/^["']|["']$/g, "");
+      if (!word || word.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) continue; // options, VAR=x
+      if (/[{}$`*?<>]/.test(word)) break; // a placeholder, a variable, a redirection: not a file name here
+      const file = existingFile(dir, word);
+      if (file) return file;
+      if (!RUNNERS.has(word.split("/").pop()!)) break;
+    }
+  }
+  return null;
+}
+
+/** A regular file inside the project, as a path relative to it, or null. */
+function existingFile(dir: string, path: string): string | null {
+  const rel = insideProject(dir, path);
+  if (!rel) return null;
+  try {
+    return statSync(join(dir, rel)).isFile() ? rel : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Paths stay inside the project: relative, no "..". */

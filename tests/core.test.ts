@@ -451,3 +451,184 @@ test("run: stopAll ends the runs of this process and their commands", async () =
   expect(activeRunDirs()).not.toContain(dir);
   expect(computeState(config).items[0].steps.slow).toMatchObject({ status: "failed", error: "stopped" });
 });
+
+test("aside: set-aside items leave the counts and Start, an explicit list still runs them, and they come back", async () => {
+  const { setAside, bringBack, readAside } = await import("../src/aside.ts");
+  const dir = project();
+  const config = loadConfig(dir);
+  await finish(startRun(config, { items: ["bad", "one"], by: "terminal" }));
+  expect(computeState(config).counts.b).toMatchObject({ failed: 1, done: 1 });
+
+  setAside(dir, ["bad"], "not a real episode", "you");
+  expect(readAside(dir).bad).toMatchObject({ reason: "not a real episode", by: "you" });
+  const state = computeState(config);
+  const bad = state.items.find((i) => i.id === "bad")!;
+  expect(bad).toMatchObject({ status: "aside", aside: { reason: "not a real episode" } });
+  expect(bad.steps.b.status).toBe("failed"); // its steps still say what happened
+  expect(state.counts.b).toMatchObject({ failed: 0, done: 1 }); // its red left the box
+  expect(state.counts.a.done).toBe(1);
+  expect(state.find.found).not.toContain("bad"); // found again by the source, but not "new"
+
+  // Start, "failed" and "unfinished" leave it alone, although the source prints it again
+  for (const items of ["start", "failed", "unfinished"] as const) {
+    await finish(startRun(config, { items, by: "terminal" }));
+    expect(readRuns(dir)[0].events.find((e) => e.step === "_plan")?.plan).not.toContain("bad");
+  }
+  // named explicitly, it runs (and fails again at b)
+  await finish(startRun(config, { items: ["bad"], by: "window" }));
+  expect(
+    readRuns(dir)[0].events.some((e) => e.item === "bad" && e.step === "b" && e.event === "failed"),
+  ).toBe(true);
+  expect(computeState(config).items.find((i) => i.id === "bad")?.status).toBe("aside");
+
+  bringBack(dir, ["bad"]);
+  const back = computeState(config);
+  expect(back.items.find((i) => i.id === "bad")).toMatchObject({ status: "failed", aside: null });
+  expect(back.counts.b.failed).toBe(1);
+});
+
+test("api for scripts: gone() sets the item aside with its reason, whatever the exit code", async () => {
+  const sdk = new URL("../sdk/workflow.ts", import.meta.url).pathname;
+  const dir = project({
+    name: "gone",
+    items: ["out/{id}.txt"],
+    steps: [
+      {
+        id: "look",
+        // "deleted" reports gone and exits 0; "broken" reports gone and fails; "fine" goes on
+        run: `case {id} in deleted|broken) node --input-type=module -e 'const w = await import("${sdk}"); w.gone("the live was deleted")'; [ {id} = broken ] && exit 4;; esac; mkdir -p out && touch out/{id}.txt`,
+        done: "out/{id}.txt",
+      },
+      { id: "next", run: "touch out/{id}.next", done: "out/{id}.next" },
+    ],
+  });
+  const config = loadConfig(dir);
+  await finish(startRun(config, { items: ["deleted", "broken", "fine"], by: "terminal" }));
+  const by = Object.fromEntries(computeState(config).items.map((i) => [i.id, i]));
+  expect(by.deleted).toMatchObject({
+    status: "aside",
+    aside: { reason: "the live was deleted", by: "look" },
+  });
+  expect(by.broken).toMatchObject({ status: "aside", aside: { reason: "the live was deleted", by: "look" } });
+  expect(by.fine.status).toBe("done");
+  expect(by.deleted.steps.next.status).toBe("todo"); // a gone item goes no further
+  expect(
+    readRuns(dir)[0].events.find((e) => e.item === "deleted" && e.step === "look" && e.event === "done")
+      ?.gone,
+  ).toBe("the live was deleted");
+});
+
+test("find: its note and the ids it found reach the state", async () => {
+  const sdk = new URL("../sdk/workflow.ts", import.meta.url).pathname;
+  const dir = project({
+    name: "found",
+    items: ["out/{id}.txt"],
+    find: {
+      run: `node --input-type=module -e 'const w = await import("${sdk}"); w.note("2 new lives")'; printf 'n1\\nn2\\n'`,
+    },
+    steps: [{ id: "make", run: "mkdir -p out && touch out/{id}.txt", done: "out/{id}.txt" }],
+  });
+  const config = loadConfig(dir);
+  expect(computeState(config).find).toMatchObject({ status: "todo", found: [] });
+  await finish(startRun(config, { items: "start", by: "terminal" }));
+  const done = readRuns(dir)[0].events.find((e) => e.step === "find" && e.event === "done");
+  expect(done).toMatchObject({ note: "2 new lives", found: [{ id: "n1" }, { id: "n2" }] });
+  expect(done?.ms).toBeGreaterThanOrEqual(0);
+  expect(computeState(config).find).toMatchObject({
+    status: "done",
+    note: "2 new lives",
+    found: ["n1", "n2"],
+  });
+});
+
+test("config: a step's script is the one workflow.json names, or the file its command runs", async () => {
+  const { scriptIn } = await import("../src/config.ts");
+  const dir = project({
+    name: "scripts",
+    items: ["out/{id}"],
+    find: { run: "node pipeline/find.ts --ids" },
+    steps: [
+      { id: "fetch", run: "node pipeline/fetch.ts {id}" },
+      { id: "extract", run: "EXTRACT=1 scripts/extract.sh {id}" },
+      { id: "named", run: "make it", script: "pipeline/fetch.ts" },
+      { id: "missing", run: "true", script: "pipeline/gone.ts" },
+    ],
+    after: [
+      { id: "commit", run: "git add data && git commit -qm x" },
+      { id: "build", run: "pnpm -s build" },
+      { id: "touch", run: "touch built" },
+    ],
+  });
+  for (const f of ["pipeline/find.ts", "pipeline/fetch.ts", "scripts/extract.sh", "built", "data/x"]) {
+    mkdirSync(join(dir, f, ".."), { recursive: true });
+    writeFileSync(join(dir, f), "");
+  }
+  mkdirSync(join(dir, "build"));
+  const c = loadConfig(dir);
+  expect(c.find?.script).toBe("pipeline/find.ts");
+  expect(c.steps.map((s) => s.script)).toEqual([
+    "pipeline/fetch.ts",
+    "scripts/extract.sh",
+    "pipeline/fetch.ts",
+    null, // declared, but not there
+  ]);
+  expect(c.after.map((s) => s.script)).toEqual([null, null, null]); // "data", "build", "built" aren't scripts
+  expect(scriptIn(dir, "uv run pipeline/fetch.ts")).toBe("pipeline/fetch.ts");
+  expect(scriptIn(dir, "cd .. && node ../outside.ts")).toBeNull();
+  expect(scriptIn(dir, "node /etc/passwd")).toBeNull();
+  expect(() =>
+    loadConfig(project({ name: "x", items: ["{id}"], steps: [{ id: "a", run: "true", script: "../x.ts" }] })),
+  ).toThrow(/inside the project/);
+});
+
+test("end steps: Run now during a run is done at its end, even switched off and with nothing finished", async () => {
+  const dir = project({
+    name: "also",
+    items: ["out/{id}"],
+    // "x" fails after a while: no item finishes, so normally no end step would run
+    steps: [{ id: "slow", run: "sleep 0.6; exit 1", done: "out/{id}" }],
+    after: [
+      { id: "commit", run: "touch committed" },
+      { id: "build", run: "touch built", on: false },
+      { id: "publish", run: "touch published" },
+    ],
+  });
+  const config = loadConfig(dir);
+  const h = startRun(config, { items: ["x"], by: "window" });
+  if ("busy" in h) throw new Error("busy");
+  await new Promise((r) => setTimeout(r, 200));
+  expect(h.alsoAfter("build")).toBe(true);
+  expect(h.alsoAfter("nope")).toBe(false);
+  expect(computeState(config).run?.alsoAfter).toEqual(["build"]);
+  await h.finished;
+  expect(existsSync(join(dir, "committed"))).toBe(false); // before the one asked for: not part of it
+  expect(existsSync(join(dir, "built"))).toBe(true); // asked for, although switched off
+  expect(existsSync(join(dir, "published"))).toBe(true); // ticked, after it
+  expect(h.alsoAfter("publish")).toBe(false); // the run is over
+});
+
+test("api: Run now on an end box during this app's run joins that run", async () => {
+  const { createRoutes } = await import("../src/routes.ts");
+  const dir = project({
+    name: "also-api",
+    items: ["out/{id}"],
+    steps: [{ id: "slow", run: "sleep 0.6; mkdir -p out && touch out/{id}", done: "out/{id}" }],
+    after: [{ id: "build", run: "touch built", on: false }],
+  });
+  const routes = createRoutes({
+    dataDir: join(dir, ".data"),
+    version: "0",
+    pickFolder: async () => null,
+    openPath: async () => false,
+  });
+  const call = async (path: string, body: unknown) =>
+    (await routes(new Request(`http://127.0.0.1${path}`, { method: "POST", body: JSON.stringify(body) })))!;
+  const opened = (await (await call("/api/projects/open", { dir })).json()) as { hash: string };
+  await call("/api/projects/trust", { dir, hash: opened.hash });
+  const run = (await (await call("/api/run", { dir, items: ["y"] })).json()) as { runId: string };
+  const added = await call("/api/run", { dir, afterFrom: "build" });
+  expect(await added.json()).toEqual({ added: true, runId: run.runId });
+  const { activeRun } = await import("../src/runner.ts");
+  await activeRun(dir)?.finished;
+  expect(existsSync(join(dir, "built"))).toBe(true);
+});

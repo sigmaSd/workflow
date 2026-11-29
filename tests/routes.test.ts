@@ -36,10 +36,12 @@ function setup() {
   );
   writeFileSync(join(base, "secret.txt"), "not yours");
   let picked: string | null = null;
+  const opened: string[] = [];
   const routes = createRoutes({
     dataDir: join(base, "data"),
     version: "9.9.9",
     pickFolder: async () => picked,
+    openPath: async (file) => (opened.push(file), true),
   });
   const call = async (method: string, path: string, body?: unknown) => {
     const res = await routes(
@@ -50,7 +52,7 @@ function setup() {
     );
     return res ? { status: res.status, data: (await res.json()) as Record<string, any> } : null;
   };
-  return { dir, call, pick: (d: string | null) => (picked = d) };
+  return { dir, call, opened, pick: (d: string | null) => (picked = d) };
 }
 
 const qs = (dir: string) => `project=${encodeURIComponent(dir)}`;
@@ -169,4 +171,47 @@ test("api: a log is read on from a byte offset, never cutting a character in two
   expect(readFrom(file, 2).text).toBe("لام\nok");
   expect(readFrom(file, all.next)).toMatchObject({ text: "", next: all.next });
   expect(readFrom(join(root, "missing.log"), 0)).toMatchObject({ text: "", size: null });
+});
+
+test("api: open shows workflow.json or a step's script, and nothing else", async () => {
+  const { dir, call, opened } = setup();
+  mkdirSync(join(dir, "pipeline"), { recursive: true });
+  writeFileSync(join(dir, "pipeline", "make.ts"), "");
+  const config = JSON.parse(readFileSync(join(dir, "workflow.json"), "utf8"));
+  config.steps.push({ id: "script", run: "node pipeline/make.ts {id}" });
+  writeFileSync(join(dir, "workflow.json"), JSON.stringify(config));
+  expect((await call("POST", "/api/open", { dir }))?.status).toBe(404); // not opened yet
+  await call("POST", "/api/projects/open", { dir });
+
+  const steps = (await call("GET", `/api/state?${qs(dir)}`))?.data.project.steps;
+  expect(steps.map((s: { script: boolean }) => s.script)).toEqual([false, true]);
+  expect((await call("POST", "/api/open", { dir }))?.data).toEqual({ opened: true, file: "workflow.json" });
+  expect((await call("POST", "/api/open", { dir, step: "script" }))?.data.file).toBe("pipeline/make.ts");
+  expect(opened).toEqual([join(dir, "workflow.json"), join(dir, "pipeline", "make.ts")]);
+  // a step without a script, an unknown step, a path: refused
+  expect((await call("POST", "/api/open", { dir, step: "make" }))?.status).toBe(404);
+  expect((await call("POST", "/api/open", { dir, step: "nope" }))?.status).toBe(404);
+  expect((await call("POST", "/api/open", { dir, step: "../secret.txt" }))?.status).toBe(404);
+  expect(opened).toHaveLength(2);
+});
+
+test("api: items are set aside with a reason and brought back", async () => {
+  const { dir, call } = setup();
+  await call("POST", "/api/projects/open", { dir });
+  expect((await call("POST", "/api/aside", { dir, ids: ["../x"] }))?.status).toBe(400);
+  expect((await call("POST", "/api/aside", { dir, ids: [] }))?.status).toBe(400);
+  expect((await call("POST", "/api/aside", { dir, ids: ["a"], reason: "x".repeat(501) }))?.status).toBe(400);
+  expect((await call("POST", "/api/aside", { dir, ids: ["a", "b"], reason: "duplicates" }))?.status).toBe(
+    200,
+  );
+  const aside = JSON.parse(readFileSync(join(dir, ".workflow", "aside.json"), "utf8"));
+  expect(aside.a).toMatchObject({ reason: "duplicates", by: "you" });
+  expect((await call("GET", `/api/item?${qs(dir)}&id=a`))?.data.aside).toMatchObject({
+    reason: "duplicates",
+  });
+  await call("POST", "/api/aside/undo", { dir, ids: ["a"] });
+  expect((await call("GET", `/api/item?${qs(dir)}&id=a`))?.data.aside).toBeNull();
+  expect((await call("GET", `/api/item?${qs(dir)}&id=b`))?.data.aside).toMatchObject({
+    reason: "duplicates",
+  });
 });

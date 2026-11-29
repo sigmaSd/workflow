@@ -8,6 +8,7 @@ import { type Config, fill, ID_RE } from "./config.ts";
 import {
   appendEvent,
   endRunLog,
+  ALSO_AFTER,
   ITEM_END,
   type Lock,
   logFile,
@@ -16,10 +17,12 @@ import {
   PLAN,
   readSettings,
   releaseLock,
+  type RunEvent,
   type RunInfo,
   startRunLog,
   takeLock,
 } from "./runlog.ts";
+import { setAside } from "./aside.ts";
 import { eventsFile, readReported, workflowEnv } from "./events.ts";
 import { effective, settingsEnv } from "./settings.ts";
 import { computeState, nextStepIndex } from "./state.ts";
@@ -27,7 +30,8 @@ import { computeState, nextStepIndex } from "./state.ts";
 export type RunRequest = {
   /**
    * "start": the workflow from the beginning, as the evening timer runs it: its source (find) for new items,
-   * then those and every unfinished one (except those waiting with a retry time still ahead).
+   * then those and every unfinished one (except those waiting with a retry time still ahead). Neither
+   * "start", "failed" nor "unfinished" takes items set aside (aside.ts); a list of ids runs them anyway.
    */
   items: string[] | "start" | "failed" | "unfinished";
   /** Start every item at this step (default: its first step not done). */
@@ -42,7 +46,17 @@ export type RunRequest = {
   by: "window" | "terminal";
 };
 
-export type RunHandle = { runId: string; finished: Promise<void>; stop(): void };
+export type RunHandle = {
+  runId: string;
+  finished: Promise<void>;
+  stop(): void;
+  /**
+   * "Run now" on an end box while this run goes (one run per project): this run also does that end step, and
+   * the ticked ones after it, once its items are through, even if its switch is off and no item finished.
+   * False when it is too late (the run is at that step or past it).
+   */
+  alsoAfter(step: string): boolean;
+};
 
 /** Exit code meaning "not ready, try again later" (sysexits' EX_TEMPFAIL): waiting, not failed. */
 export const WAIT_CODE = 75;
@@ -106,6 +120,8 @@ export function startRun(config: Config, req: RunRequest): RunHandle | { busy: L
     env: { ...process.env, PYTHONUNBUFFERED: "1", ...env } as NodeJS.ProcessEnv,
     children,
     stopped: () => stopping,
+    also: new Set(req.afterFrom ? [req.afterFrom] : []),
+    endAt: -1,
   };
 
   const finished = (async () => {
@@ -128,6 +144,16 @@ export function startRun(config: Config, req: RunRequest): RunHandle | { busy: L
       stopping = true;
       for (const child of children) kill(child);
     },
+    alsoAfter(step) {
+      const at = config.after.findIndex((a) => a.id === step);
+      if (at < 0 || stopping || ctx.endAt >= at) return false;
+      if (!ctx.also.has(step)) {
+        ctx.also.add(step);
+        // in the run log, so the window shows it on the box ("at the end of this run")
+        appendEvent(dir, runId, { t: Date.now(), step: ALSO_AFTER, event: "done", after: step });
+      }
+      return true;
+    },
   };
   active.set(dir, handle);
   return handle;
@@ -139,6 +165,10 @@ type Ctx = {
   env: NodeJS.ProcessEnv;
   children: Set<ChildProcess>;
   stopped: () => boolean;
+  /** End steps asked for by name (Run now): they run even when switched off (RunHandle.alsoAfter). */
+  also: Set<string>;
+  /** Where the end steps are: -1 before them, then the index of the one being decided or run. */
+  endAt: number;
 };
 
 async function go(
@@ -156,23 +186,28 @@ async function go(
   if (req.afterFrom) {
     const at = config.after.findIndex((a) => a.id === req.afterFrom);
     appendEvent(dir, runId, { t: Date.now(), step: PLAN, event: "done", plan: [] });
-    await runAfter(ctx, config.after.slice(Math.max(0, at)), afterOn, req.afterFrom);
+    ctx.endAt = Math.max(0, at) - 1; // the ones before it aren't part of this run: too late to ask for them
+    await runAfter(ctx, Math.max(0, at), afterOn);
     return;
   }
 
+  // set aside: left out of every run that doesn't name them (the source may well keep finding them)
+  const pursued = (id: string) => byId.get(id)?.status !== "aside";
   if (req.items === "start") {
-    const found = config.find ? await find(ctx) : [];
+    const found = (config.find ? await find(ctx) : []).filter(
+      (id) => pursued(id) && byId.get(id)?.status !== "done",
+    );
     const now = Date.now();
     const unfinished = [...byId.values()]
-      .filter((i) => i.status !== "done")
+      .filter((i) => i.status !== "done" && i.status !== "aside")
       // a step that said when to try again isn't tried before then
       .filter((i) => !(i.status === "waiting" && i.at && (i.steps[i.at].retryAfter ?? 0) > now))
       .map((i) => i.id);
-    ids = [...new Set([...found.filter((id) => byId.get(id)?.status !== "done"), ...unfinished])];
+    ids = [...new Set([...found, ...unfinished])];
   } else if (req.items === "failed") {
     ids = [...byId.values()].filter((i) => i.status === "failed" || i.status === "waiting").map((i) => i.id);
   } else if (req.items === "unfinished") {
-    ids = [...byId.values()].filter((i) => i.status !== "done").map((i) => i.id);
+    ids = [...byId.values()].filter((i) => i.status !== "done" && i.status !== "aside").map((i) => i.id);
   } else {
     ids = [...new Set(req.items)].filter((id) => ID_RE.test(id));
   }
@@ -205,6 +240,12 @@ async function go(
       } finally {
         gate.leave();
       }
+      // the command said the item isn't worth pursuing: set it aside, whatever its exit code, and stop here
+      const gone = readReported(eventsFile(dir, runId, id, step.id), dir).gone;
+      if (gone) {
+        setAside(dir, [id], gone.reason, step.id);
+        return end(outcome);
+      }
       if (outcome !== "done") return end(outcome);
       if (step === steps[steps.length - 1]) anyFinished = true;
     }
@@ -215,39 +256,37 @@ async function go(
   // the items flow like an assembly line (one at Extract while the next is at Fetch)
   await Promise.all(ids.map(runItem));
 
-  const skipAll = () => {
-    for (const a of config.after) appendEvent(dir, runId, { t: Date.now(), step: a.id, event: "skipped" });
-  };
-  if (ctx.stopped()) return skipAll();
-  if (anyFinished) return runAfter(ctx, config.after, afterOn, null);
+  if (ctx.stopped()) return runAfter(ctx, config.after.length, afterOn);
+  if (anyFinished) return runAfter(ctx, 0, afterOn);
   // nothing new finished, but Start also finishes what was cut short: a ticked end step whose last attempt
-  // failed or was stopped (a build interrupted), and the ticked ones after it
+  // failed or was stopped (a build interrupted), and the ticked ones after it; and an end step asked for
+  // during the run (Run now) goes in any case
   const redo =
     req.items === "start"
       ? config.after.findIndex((a) => afterOn[a.id] && before.after[a.id]?.status === "failed")
       : -1;
-  if (redo < 0) return skipAll();
-  for (const a of config.after.slice(0, redo))
-    appendEvent(dir, runId, { t: Date.now(), step: a.id, event: "skipped" });
-  await runAfter(ctx, config.after.slice(redo), afterOn, null);
+  const asked = config.after.findIndex((a) => ctx.also.has(a.id));
+  const from = Math.min(...[redo, asked].filter((i) => i >= 0), config.after.length);
+  await runAfter(ctx, from, afterOn);
 }
 
-/** The steps at the end, in order: those switched on (and `force`, the one asked for by name); a failure ends them. */
-async function runAfter(
-  ctx: Ctx,
-  list: Config["after"],
-  on: Record<string, boolean>,
-  force: string | null,
-): Promise<void> {
-  const { dir } = ctx.config;
+/**
+ * The steps at the end, in order, from `from` (those before it are skipped): the ones switched on, and those
+ * asked for by name (ctx.also, read as each comes up, so one asked for meanwhile still gets its turn); a
+ * failure ends them.
+ */
+async function runAfter(ctx: Ctx, from: number, on: Record<string, boolean>): Promise<void> {
+  const { dir, after } = ctx.config;
   let failed = false;
-  for (const a of list) {
-    if (failed || ctx.stopped() || (!on[a.id] && a.id !== force)) {
+  for (const [i, a] of after.entries()) {
+    ctx.endAt = i;
+    if (i < from || failed || ctx.stopped() || (!on[a.id] && !ctx.also.has(a.id))) {
       appendEvent(dir, ctx.runId, { t: Date.now(), step: a.id, event: "skipped" });
       continue;
     }
     if ((await exec(ctx, a.run, undefined, a.id)) !== "done") failed = true; // don't publish what didn't build
   }
+  ctx.endAt = after.length;
 }
 
 /**
@@ -289,31 +328,34 @@ export class Gate {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Runs the project's find command; its output lines "id" or "id<TAB>title" are the new items. */
+/**
+ * Runs the project's find command; its output lines "id" or "id<TAB>title" are the new items, recorded on its
+ * "done" event (with what it reported, like any step: its note, its files).
+ */
 async function find(ctx: Ctx): Promise<string[]> {
   const { dir } = ctx.config;
-  const outcome = await exec(ctx, ctx.config.find!.run, undefined, "find", true);
-  if (outcome !== "done") return [];
   const found: { id: string; title: string }[] = [];
-  for (const line of readFileSync(logFile(dir, ctx.runId, undefined, "find"), "utf8").split("\n")) {
-    const [id, ...rest] = line.trim().split("\t");
-    if (id && ID_RE.test(id) && !found.some((f) => f.id === id))
-      found.push({ id, title: rest.join(" ").trim() });
-  }
-  appendEvent(dir, ctx.runId, { t: Date.now(), step: "find", event: "done", found });
-  return found.map((f) => f.id);
+  const outcome = await exec(ctx, ctx.config.find!.run, undefined, "find", () => {
+    for (const line of readFileSync(logFile(dir, ctx.runId, undefined, "find"), "utf8").split("\n")) {
+      const [id, ...rest] = line.trim().split("\t");
+      if (id && ID_RE.test(id) && !found.some((f) => f.id === id))
+        found.push({ id, title: rest.join(" ").trim() });
+    }
+    return { found };
+  });
+  return outcome === "done" ? found.map((f) => f.id) : [];
 }
 
 /**
  * Runs one command with `sh -c` in the project folder, output to its log file, in its own process group (so
- * Stop also ends what it started). Records start and outcome; `quietDone` leaves the "done" event to the caller.
+ * Stop also ends what it started). Records start and outcome; `onDone` adds to the "done" event (find's ids).
  */
 function exec(
   ctx: Ctx,
   command: string,
   item: string | undefined,
   step: string,
-  quietDone = false,
+  onDone?: () => Partial<RunEvent>,
 ): Promise<Outcome> {
   const { dir } = ctx.config;
   const log = logFile(dir, ctx.runId, item, step);
@@ -360,19 +402,20 @@ function exec(
             : outcome === "waiting" && told.waiting
               ? told.waiting.reason
               : (error ?? tail(log) ?? `exited with code ${code}`);
-      if (!(quietDone && outcome === "done"))
-        appendEvent(dir, ctx.runId, {
-          t: Date.now(),
-          item,
-          step,
-          event: outcome,
-          code: code ?? undefined,
-          ms,
-          error: message,
-          note: told.note ?? undefined,
-          retryAfter: outcome === "waiting" ? (told.waiting?.retryAfter ?? undefined) : undefined,
-          outputs: told.outputs.length ? told.outputs : undefined,
-        });
+      appendEvent(dir, ctx.runId, {
+        t: Date.now(),
+        item,
+        step,
+        event: outcome,
+        code: code ?? undefined,
+        ms,
+        error: message,
+        note: told.note ?? undefined,
+        retryAfter: outcome === "waiting" ? (told.waiting?.retryAfter ?? undefined) : undefined,
+        outputs: told.outputs.length ? told.outputs : undefined,
+        gone: told.gone?.reason,
+        ...(outcome === "done" ? onDone?.() : undefined),
+      });
       resolve(outcome);
     };
     child.on("error", (err) => finish(null, err.message));

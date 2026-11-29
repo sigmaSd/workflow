@@ -50,7 +50,7 @@ Decided with the user (29 Nov 2026):
   ],
   "after": [
     { "id": "build", "label": "Build", "run": "pnpm build" },
-    { "id": "deploy", "label": "Publish", "run": "pnpm run deploy", "optional": true }
+    { "id": "deploy", "label": "Publish", "run": "pnpm run deploy", "on": true }
   ],
   "settings": [
     {
@@ -76,7 +76,11 @@ Decided with the user (29 Nov 2026):
   output become the error shown.
 - `done` paths decide what is done, not the run log: work done outside the app (the evening timer, a
   terminal) shows up too.
-- `optional` after steps get an on/off switch (Publish).
+- Every after step has an on/off switch in the window (`on` in workflow.json is its default): on, it follows
+  a run in which an item went through the last step; off, it waits for "Run now" on its box (which runs it
+  and the ticked ones after it), e.g. build and publish once, after a long batch.
+- A step may say `"retryFrom": "<earlier step>"`: when it failed, a retry starts there (a check of a model's
+  reply fails the same way until the reply is made again).
 - Setting kinds: `choices` (each sets env vars), `number` (`{ "env": "X", "min", "max" }`), `toggle`,
   `text`. How many items at once is set per step (`atATime`, below).
 
@@ -93,7 +97,9 @@ For each item and step:
 | `failed` | the last attempt failed (after the `done` file's time, if any) |
 | `todo` | none of the above |
 
-An item's own status is that of its first step that isn't `done`. Counts per step feed the diagram.
+An item is done when every step is done; otherwise its status is that of its first step that isn't (so an
+item imported with only its last file, like islamqa's old episodes, is still to do). Counts per step feed
+the diagram.
 
 ## Files the app writes in the project
 
@@ -117,7 +123,8 @@ Kept: the last 50 runs and their logs (older ones deleted when a run starts).
   - Each item goes through the steps in order from `from` (default: its first step not `done`); `only`
     runs one step. An item stops at its first `waiting` or `failed`.
   - Every item sets off at once; each step's gate lets `atATime` through at a time, `pauseBetween` apart.
-  - Then the after steps, in order, if at least one item step succeeded and the after step is on.
+  - Then the after steps that are switched on, in order, if at least one item went through the last step;
+    a failed one skips the rest. "Run now" on an end box runs only the after steps, from that one.
 - Each command in its own process group (`detached`), so Stop kills it and whatever it started (codex,
   claude, yt-dlp).
 - Used by the window (through the server) and by the command line (`workflow run <folder>`: Start), which

@@ -15,7 +15,7 @@ export type Effective = {
    * unless changed in the window (saved as "atATime.<step>", 0 for no limit).
    */
   atATime: Record<string, number | null>;
-  /** Optional after step id → on. Required after steps are always on. */
+  /** After step id → on (its switch in the window, else workflow.json's `on`). */
   after: Record<string, boolean>;
 };
 
@@ -38,7 +38,10 @@ export function effective(config: Config, saved: SavedSettings): Effective {
       typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= MAX_AT_A_TIME ? v || null : step.atATime;
   }
   const after: Effective["after"] = {};
-  for (const a of config.after) after[a.id] = a.optional ? saved[`after.${a.id}`] !== false : true;
+  for (const a of config.after) {
+    const v = saved[`after.${a.id}`];
+    after[a.id] = typeof v === "boolean" ? v : a.on;
+  }
   return { values, atATime, after };
 }
 
@@ -68,7 +71,7 @@ export function cleanValue(config: Config, key: string, value: unknown): string 
   }
   if (key.startsWith("after.")) {
     const a = config.after.find((x) => `after.${x.id}` === key);
-    return a?.optional && typeof value === "boolean" ? value : null;
+    return a && typeof value === "boolean" ? value : null;
   }
   const s = config.settings.find((x) => x.id === key);
   if (!s) return null;

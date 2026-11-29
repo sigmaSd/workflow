@@ -202,6 +202,13 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         const p = project(str(body.dir));
         if (p instanceof Response) return p;
         if (!p.trusted) return json({ error: "trust this project's workflow.json first" }, 403);
+        // "Run now" on an end box: only the steps at the end, from that one
+        const afterFrom = str(body.afterFrom);
+        if (afterFrom) {
+          if (!p.config.after.some((a) => a.id === afterFrom)) return json({ error: "bad run request" }, 400);
+          const h = startRun(p.config, { items: [], afterFrom, by: "window" });
+          return "busy" in h ? json({ busy: h.busy }, 409) : json({ runId: h.runId });
+        }
         const items = body.items;
         const ok =
           items === "start" ||
@@ -267,13 +274,7 @@ function snapshot(config: Config, trusted: boolean, previous: Command[] | null) 
         hint,
         outputs: outputs.map((o) => o.label),
       })),
-      after: config.after.map(({ id, label, hint, about, optional }) => ({
-        id,
-        label,
-        hint,
-        about,
-        optional,
-      })),
+      after: config.after.map(({ id, label, hint, about }) => ({ id, label, hint, about })),
       settings: config.settings,
       trusted,
       hash: config.hash,

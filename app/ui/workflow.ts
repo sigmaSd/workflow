@@ -52,7 +52,7 @@ type Snapshot = {
     /** The source (the first box), when the workflow has one. */
     find: { label: string; hint: string; about: string } | null;
     steps: { id: string; label: string; hint: string; about: string; outputs: string[] }[];
-    after: { id: string; label: string; hint: string; about: string; optional: boolean }[];
+    after: { id: string; label: string; hint: string; about: string }[];
     settings: Setting[];
     trusted: boolean;
     hash: string;
@@ -592,23 +592,36 @@ function renderDiagram(): void {
             S.log,
           )
         : null,
-      a.optional
-        ? h(
-            "label",
-            { class: "setting" },
-            h("span", {}, settings.after[a.id] ? S.on : S.off),
-            h("input", {
-              type: "checkbox",
-              checked: settings.after[a.id],
-              onchange: (e: Event) =>
-                api("/api/settings", {
-                  dir: p.dir,
-                  key: `after.${a.id}`,
-                  value: (e.target as HTMLInputElement).checked,
-                }).catch(fail),
-            }),
-          )
-        : null,
+      h(
+        "div",
+        { class: "after-controls" },
+        // on: it follows a run where items were finished; off: only when you press Run now
+        h(
+          "label",
+          { class: "setting", title: S.afterSwitchHelp },
+          h("input", {
+            type: "checkbox",
+            checked: settings.after[a.id],
+            onchange: (e: Event) =>
+              api("/api/settings", {
+                dir: p.dir,
+                key: `after.${a.id}`,
+                value: (e.target as HTMLInputElement).checked,
+              }).catch(fail),
+          }),
+          h("span", {}, settings.after[a.id] ? S.afterOn : S.afterOff),
+        ),
+        h(
+          "button",
+          {
+            class: "small",
+            disabled: !p.trusted || !!state.run,
+            title: S.runNowHelp,
+            onclick: () => void api("/api/run", { dir: p.dir, afterFrom: a.id }).catch(fail),
+          },
+          S.runNow,
+        ),
+      ),
     );
   });
   put(

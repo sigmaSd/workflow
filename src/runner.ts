@@ -34,6 +34,11 @@ export type RunRequest = {
   from?: string | null;
   /** Run only this step. */
   only?: string | null;
+  /**
+   * Only the steps at the end, from this one: it runs whatever its switch says (the user asked for it), the
+   * ones after it if they are on ("Run now" on an end box). `items` is then ignored.
+   */
+  afterFrom?: string | null;
   by: "window" | "terminal";
 };
 
@@ -129,6 +134,13 @@ async function go(
   const byId = new Map(computeState(config).items.map((i) => [i.id, i]));
 
   let ids: string[];
+  if (req.afterFrom) {
+    const at = config.after.findIndex((a) => a.id === req.afterFrom);
+    appendEvent(dir, runId, { t: Date.now(), step: PLAN, event: "done", plan: [] });
+    await runAfter(ctx, config.after.slice(Math.max(0, at)), afterOn, req.afterFrom);
+    return;
+  }
+
   if (req.items === "start") {
     const found = config.find ? await find(ctx) : [];
     const now = Date.now();
@@ -188,12 +200,24 @@ async function go(
     for (const a of config.after) appendEvent(dir, runId, { t: Date.now(), step: a.id, event: "skipped" });
     return;
   }
-  for (const a of config.after) {
-    if (!afterOn[a.id] || ctx.stopped()) {
-      appendEvent(dir, runId, { t: Date.now(), step: a.id, event: "skipped" });
+  await runAfter(ctx, config.after, afterOn, null);
+}
+
+/** The steps at the end, in order: those switched on (and `force`, the one asked for by name); a failure ends them. */
+async function runAfter(
+  ctx: Ctx,
+  list: Config["after"],
+  on: Record<string, boolean>,
+  force: string | null,
+): Promise<void> {
+  const { dir } = ctx.config;
+  let failed = false;
+  for (const a of list) {
+    if (failed || ctx.stopped() || (!on[a.id] && a.id !== force)) {
+      appendEvent(dir, ctx.runId, { t: Date.now(), step: a.id, event: "skipped" });
       continue;
     }
-    if ((await exec(ctx, a.run, undefined, a.id)) !== "done") break; // don't publish what didn't build
+    if ((await exec(ctx, a.run, undefined, a.id)) !== "done") failed = true; // don't publish what didn't build
   }
 }
 
@@ -241,7 +265,12 @@ function firstToDo(item: ItemState | undefined, config: Config): number {
   if (!item) return 0;
   if (item.status === "done") return config.steps.length;
   const i = config.steps.findIndex((s) => item.steps[s.id]?.status !== "done");
-  return i < 0 ? config.steps.length : i;
+  if (i < 0) return config.steps.length;
+  // a failed step that only checks an earlier one's output: go back to that one (retryFrom)
+  const step = config.steps[i];
+  if (item.steps[step.id]?.status === "failed" && step.retryFrom)
+    return config.steps.findIndex((s) => s.id === step.retryFrom);
+  return i;
 }
 
 /** Runs the project's find command; its output lines "id" or "id<TAB>title" are the new items. */

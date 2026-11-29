@@ -75,7 +75,7 @@ test("config: a valid workflow.json loads with defaults", () => {
   const c = loadConfig(project());
   expect(c.name).toBe("sample");
   expect(c.steps.map((s) => s.id)).toEqual(["a", "b"]);
-  expect(c.after.find((a) => a.id === "publish")?.optional).toBe(true);
+  expect(c.after.find((a) => a.id === "publish")?.on).toBe(true);
   expect(c.settings[0]).toMatchObject({ kind: "choice", default: "Hello" });
   expect(c.hash).toMatch(/^[0-9a-f]{64}$/);
 });
@@ -320,4 +320,71 @@ test("run: start takes the source's new items and the unfinished ones, but not t
   expect(plan).toEqual(["fresh", "old"]); // the new one first, then the failed one; "later" isn't due yet
   const by = Object.fromEntries(computeState(config).items.map((i) => [i.id, i.status]));
   expect(by).toEqual({ fresh: "done", old: "done", later: "waiting" });
+});
+
+test("end steps: switched off they wait, and Run now runs one and the ticked ones after it", async () => {
+  const dir = project();
+  const config = loadConfig(dir);
+  // a long batch: build and publish switched off, each switch on its own
+  writeSettings(dir, { "after.build": false, "after.publish": false });
+  await finish(startRun(config, { items: ["one"], by: "window" }));
+  expect(existsSync(join(dir, "built"))).toBe(false);
+  expect(existsSync(join(dir, "published"))).toBe(false);
+  // the batch is over: publish ticked again, then Run now on build
+  writeSettings(dir, { "after.build": false, "after.publish": true });
+  await finish(startRun(config, { items: [], afterFrom: "build", by: "window" }));
+  expect(existsSync(join(dir, "built"))).toBe(true); // asked for by name, even though off
+  expect(existsSync(join(dir, "published"))).toBe(true); // ticked, so it follows
+  expect(readRuns(dir)[0].events.find((e) => e.step === "_plan")?.plan).toEqual([]);
+});
+
+test("done means every step done: an item with only its last file is still to do, and Start takes it", async () => {
+  const dir = project();
+  mkdirSync(join(dir, "out", "imported"), { recursive: true });
+  writeFileSync(join(dir, "out", "imported", "b.txt"), "from somewhere else");
+  writeFileSync(join(dir, "out", "imported", "a.txt"), ""); // makes it an item (items: out/{id}/a.txt)…
+  utimesSync(join(dir, "out", "imported", "a.txt"), new Date(Date.now() + 5000), new Date(Date.now() + 5000)); // …newer than b
+  const config = loadConfig(dir);
+  const before = computeState(config).items.find((i) => i.id === "imported")!;
+  expect(before.status).toBe("stale"); // b is older than a: not done
+  await finish(startRun(config, { items: "start", by: "terminal" }));
+  expect(readRuns(dir)[0].events.find((e) => e.step === "_plan")?.plan).toContain("imported");
+});
+
+test("retryFrom: a failed check goes back to the step it checks", async () => {
+  const dir = project({
+    name: "retry",
+    items: ["out/{id}.n"],
+    steps: [
+      // each run of "make" adds a line; "check" passes from the second one
+      { id: "make", run: "mkdir -p out && echo x >> out/{id}.n", done: "out/{id}.n" },
+      {
+        id: "check",
+        run: "[ $(wc -l < out/{id}.n) -ge 2 ] && touch out/{id}.ok",
+        done: "out/{id}.ok",
+        retryFrom: "make",
+      },
+    ],
+  });
+  const config = loadConfig(dir);
+  await finish(startRun(config, { items: ["e"], by: "terminal" }));
+  expect(computeState(config).items[0]).toMatchObject({ status: "failed", at: "check" });
+  await finish(startRun(config, { items: "start", by: "terminal" }));
+  const steps = readRuns(dir)[0]
+    .events.filter((e) => e.item === "e" && e.event === "start")
+    .map((e) => e.step);
+  expect(steps).toEqual(["make", "check"]); // back to make, not check alone
+  expect(computeState(config).items[0].status).toBe("done");
+  expect(() =>
+    loadConfig(
+      project({
+        name: "x",
+        items: ["{id}"],
+        steps: [
+          { id: "a", run: "true", retryFrom: "b" },
+          { id: "b", run: "true" },
+        ],
+      }),
+    ),
+  ).toThrow(/earlier step/);
 });

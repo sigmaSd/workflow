@@ -26,7 +26,7 @@ export type StepState = {
 export type ItemState = {
   id: string;
   title: string;
-  /** The item as a whole: "done" once its last step is done, else its first step that isn't. */
+  /** The item as a whole: "done" once every step is done, else the status of its first step that isn't. */
   status: Status;
   /** The step that status comes from (null when done). */
   at: string | null;
@@ -100,9 +100,8 @@ export function computeState(config: Config): State {
       if (doneAt !== null) prevDone = doneAt;
       touched = Math.max(touched, st.at ?? 0);
     }
-    const lastStep = config.steps[config.steps.length - 1];
-    const finished = steps[lastStep.id].status === "done";
-    const first = finished ? null : config.steps.find((s) => steps[s.id].status !== "done");
+    // done only when every step is: an item imported with just its last file (old episodes) is still to do
+    const first = config.steps.find((s) => steps[s.id].status !== "done") ?? null;
     items.push({
       id,
       title: readTitle(config, id) ?? titles.get(id) ?? "",

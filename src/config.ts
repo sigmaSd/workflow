@@ -22,16 +22,24 @@ export type Step = {
   atATime: number | null;
   /** Seconds to wait between two starts of this step (to be gentle with a website, say). */
   pauseBetween: number;
+  /**
+   * Where to start again when this step failed: an earlier step whose output this one only checks (a check
+   * of a model's reply fails the same way until the reply is made again). Null: this step itself.
+   */
+  retryFrom: string | null;
 };
 
-/** A command run once per run, after the items (build, publish). `optional` ones get an on/off switch. */
+/**
+ * A command run once per run, after the items (commit, build, publish). Each has an on/off switch in the
+ * window; `on` is its default ("optional": true, the older spelling, meant on as well).
+ */
 export type AfterStep = {
   id: string;
   label: string;
   hint: string;
   about: string;
   run: string;
-  optional: boolean;
+  on: boolean;
 };
 
 /** One choice of a "choice" setting: picking it sets these environment variables for every command. */
@@ -298,6 +306,7 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
             : (problems.push(`${where}: "pauseBetween" must be seconds, from 0 to 3600`), 0);
       steps.push({
         id: s.id,
+        retryFrom: str(s.retryFrom) ? s.retryFrom : null,
         atATime,
         pauseBetween,
         label: str(s.label) ? s.label : s.id,
@@ -308,6 +317,16 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
         outputs,
       });
     }
+
+  // retryFrom must name an earlier step: a retry goes back, never forward
+  steps.forEach((s, i) => {
+    if (s.retryFrom === null) return;
+    const at = steps.findIndex((x) => x.id === s.retryFrom);
+    if (at < 0 || at >= i) {
+      problems.push(`steps[${i}]: "retryFrom" must name an earlier step`);
+      s.retryFrom = null;
+    }
+  });
 
   const after: AfterStep[] = [];
   if (raw.after !== undefined && !Array.isArray(raw.after)) problems.push(`"after" must be a list`);
@@ -326,7 +345,7 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
         hint: str(s.hint) ? s.hint : "",
         about: str(s.about) ? s.about : "",
         run: String(s.run ?? ""),
-        optional: s.optional === true,
+        on: s.on !== false,
       });
     }
 

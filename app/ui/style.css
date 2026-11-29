@@ -835,3 +835,13 @@ button.primary:disabled {
   color: var(--muted);
   border-color: var(--line);
 }
+.after-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+.after-controls .setting {
+  margin: 0;
+}

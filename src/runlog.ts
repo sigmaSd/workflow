@@ -188,7 +188,7 @@ export function releaseLock(dir: string, runId: string): void {
   }
 }
 
-/** The values chosen in the window: setting id → value; "atATime.<step>" (0: no limit); "after.<id>" for optional after steps. */
+/** The values chosen in the window: setting id → value; "atATime.<step>" (0: no limit); "after.<id>" for after steps. */
 export type SavedSettings = Record<string, string | number | boolean>;
 
 export function readSettings(dir: string): SavedSettings {

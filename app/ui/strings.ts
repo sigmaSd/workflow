@@ -33,8 +33,12 @@ export const S = {
   thenAbout: (items: string) =>
     `These run once per run, after the ${items}, not once for each: they act on all of them together (saving, building, publishing).\n\nThey run only when at least one of the ${items} went through the last step in that run, so redoing an earlier step alone doesn't rebuild or publish anything. If one fails, the ones after it are skipped.`,
   aboutOf: "About",
-  on: "On",
-  off: "Off",
+  afterOn: "after runs",
+  afterOff: "only when asked",
+  afterSwitchHelp:
+    "Ticked: this runs at the end of a run in which items went through the last step. Not ticked: only when you press Run now (say, once a long batch is over).",
+  runNow: "Run now",
+  runNowHelp: "Runs this step now, and the ones after it that are ticked.",
   settings: "Settings",
 
   status: {

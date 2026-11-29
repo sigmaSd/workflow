@@ -21,10 +21,8 @@ export const S = {
   start: "▶ Start",
   startHelp:
     "Runs the workflow from the beginning: its first box looks for new items (when it has one), then the new ones and every unfinished one go through the steps, and the steps at the end follow. The same as the evening timer.",
-  run: "Run",
-  runFailed: "Retry failed and waiting",
-  runUnfinished: "Run everything unfinished",
-  runSelected: (n: number) => `Run the ${n} selected`,
+  runSelected: (n: number, noun: string) => `Run the ${n} selected ${noun}`,
+  clearSelection: "Clear",
   stop: "Stop",
   busy: "A run is already going in this project.",
 

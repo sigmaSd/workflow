@@ -337,23 +337,6 @@ function renderBar(): void {
           S.start,
         )
       : null,
-    p
-      ? h(
-          "button",
-          {
-            "data-menu": true,
-            disabled: !canRun,
-            onclick: (e: Event) =>
-              menu(e.currentTarget as HTMLElement, [
-                [S.runFailed, () => void runItems("failed")],
-                [S.runUnfinished, () => void runItems("unfinished")],
-                selected.size ? [S.runSelected(selected.size), () => void runItems([...selected])] : null,
-              ]),
-          },
-          S.run,
-          " ▾",
-        )
-      : null,
     run ? h("button", { class: "danger", onclick: stop }, S.stop) : null,
   );
 }
@@ -779,7 +762,7 @@ function renderItems(): void {
         onchange: (e: Event) => {
           if ((e.target as HTMLInputElement).checked) selected.add(i.id);
           else selected.delete(i.id);
-          renderBar();
+          renderItems(); // the header's "Run the N selected"
         },
       }),
       h(
@@ -830,10 +813,32 @@ function renderItems(): void {
             S.selectAll,
           )
         : null,
-      runShownButton(list),
+      selected.size ? selectionButtons() : runShownButton(list),
     ),
     h("div", { class: "list" }, rows.length ? rows : h("p", { class: "muted" }, S.none)),
   );
+}
+
+/** Once items are ticked: run exactly those (each from where it stopped), or clear the ticks. */
+function selectionButtons(): HTMLElement[] {
+  const p = snap!.project;
+  return [
+    h("button", { class: "link", onclick: () => (selected.clear(), renderItems()) }, S.clearSelection),
+    h(
+      "button",
+      {
+        class: "small primary run-shown",
+        disabled: !p.trusted || !!snap!.state.run,
+        title: p.trusted ? S.runShownHelp(noun(2)) : S.trustFirst,
+        onclick: () => {
+          const n = selected.size;
+          if (n > 10 && !confirm(S.runShownConfirm(n, noun(n), null))) return;
+          void runItems([...selected]);
+        },
+      },
+      S.runSelected(selected.size, noun(selected.size)),
+    ),
+  ];
 }
 
 /**

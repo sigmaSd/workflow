@@ -49,8 +49,8 @@ type Snapshot = {
     dir: string;
     name: string;
     noun: [string, string];
-    hasFind: boolean;
-    findAbout: string;
+    /** The source (the first box), when the workflow has one. */
+    find: { label: string; hint: string; about: string } | null;
     steps: { id: string; label: string; hint: string; about: string; outputs: string[] }[];
     after: { id: string; label: string; hint: string; about: string; optional: boolean }[];
     settings: Setting[];
@@ -330,11 +330,11 @@ function renderBar(): void {
       p ? p.name : S.openProject,
       " ▾",
     ),
-    p?.hasFind
+    p
       ? h(
           "button",
-          { disabled: !canRun, title: S.findNewHelp(noun(2)), onclick: () => void runItems("new") },
-          S.findNew(noun(2)),
+          { class: "primary", disabled: !canRun, title: S.startHelp, onclick: () => void runItems("start") },
+          S.start,
         )
       : null,
     p
@@ -359,7 +359,7 @@ function renderBar(): void {
 }
 
 async function runItems(
-  items: string[] | "new" | "failed" | "unfinished",
+  items: string[] | "start" | "failed" | "unfinished",
   from?: string,
   only?: string,
 ): Promise<void> {
@@ -557,7 +557,7 @@ function renderDiagram(): void {
   const { project: p, state, settings } = snap!;
   const free = p.settings.filter((s) => !s.step);
   const boxes: HTMLElement[] = [];
-  if (p.hasFind)
+  if (p.find)
     boxes.push(
       h(
         "div",
@@ -565,9 +565,10 @@ function renderDiagram(): void {
         h(
           "div",
           { class: "box-head" },
-          h("b", {}, S.find, about(p.findAbout, S.find)),
+          h("b", {}, p.find.label, about(p.find.about, p.find.label)),
           state.find.status !== "todo" ? pill(state.find.status) : null,
         ),
+        p.find.hint ? h("div", { class: "hint" }, p.find.hint) : null,
         state.find.at ? h("div", { class: "hint" }, S.ago(Date.now() - state.find.at)) : null,
         free.map(settingControl),
       ),
@@ -651,7 +652,8 @@ function renderRunbar(): void {
   if (!run) return;
   const label = (r: { item: string | null; step: string }) => {
     const step =
-      [...snap!.project.steps, ...snap!.project.after].find((s) => s.id === r.step)?.label ?? r.step;
+      [...snap!.project.steps, ...snap!.project.after].find((s) => s.id === r.step)?.label ??
+      (r.step === "find" ? (snap!.project.find?.label ?? r.step) : r.step);
     return r.item ? `${r.item} · ${step}` : step;
   };
   const pct = run.total ? Math.round((100 * run.finished) / run.total) : 0;
@@ -1151,7 +1153,7 @@ function renderLive(fresh: boolean): void {
   el.hidden = false;
   const step =
     [...snap.project.steps, ...snap.project.after].find((s) => s.id === l.step)?.label ??
-    (l.step === "find" ? S.find : l.step);
+    (l.step === "find" ? (snap.project.find?.label ?? l.step) : l.step);
   const outcome: Status | null = l.follow
     ? "running"
     : ((l.item

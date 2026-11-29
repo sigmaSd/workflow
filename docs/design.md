@@ -36,7 +36,8 @@ Decided with the user (29 Nov 2026):
   },
   // existing items: every id matching one of these paths ({id} = one path segment)
   "items": ["data/episodes/{id}.json", "work/{id}/meta.json"],
-  // new items: prints one id per line (optionally "id<TAB>title"); run by "Find new" and before a run of new items
+  // the source: prints new item ids, one per line (optionally "id<TAB>title"); the first box, named by its
+  // "label" (and "hint", "about"); Start runs it first
   "find": { "run": "node pipeline/find.ts --ids" },
   "steps": [
     {
@@ -109,16 +110,17 @@ Kept: the last 50 runs and their logs (older ones deleted when a run starts).
 
 ## Runner (`src/runner.ts`)
 
-- `run({ items: ids | "new" | "failed" | "unfinished", from?, only? })`, with the per-step limits and the
+- `run({ items: ids | "start" | "failed" | "unfinished", from?, only? })`, with the per-step limits and the
   after steps' switches from the settings.
-  - `"new"`: run Find first, then the items it printed.
+  - `"start"` (the window's Start, the timer): run the source first, then its new items and every
+    unfinished one, except those waiting with a retry time still ahead.
   - Each item goes through the steps in order from `from` (default: its first step not `done`); `only`
     runs one step. An item stops at its first `waiting` or `failed`.
   - Every item sets off at once; each step's gate lets `atATime` through at a time, `pauseBetween` apart.
   - Then the after steps, in order, if at least one item step succeeded and the after step is on.
 - Each command in its own process group (`detached`), so Stop kills it and whatever it started (codex,
   claude, yt-dlp).
-- Used by the window (through the server) and by the command line (`workflow run <folder> --new`), which
+- Used by the window (through the server) and by the command line (`workflow run <folder>`: Start), which
   the evening timer can call instead of a shell script.
 
 ## Server and window
@@ -147,7 +149,7 @@ hash of the trusted file is kept in the app's settings.
 
 ## The window
 
-- Top bar (our own title bar): "Workflow" + version, the project (menu: recent, Open folder…), Find new,
+- Top bar (our own title bar): "Workflow" + version, the project (menu: recent, Open folder…), ▶ Start (the same for every workflow),
   Run (new / failed / unfinished / selected), Stop.
 - **The diagram**: one box per step with its counts (done, running, waiting, failed, to do), arrows between;
   the after steps past a divider, Publish with its switch. Clicking a count filters the list; a box's gear

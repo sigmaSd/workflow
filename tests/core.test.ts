@@ -113,7 +113,7 @@ test("config: listIds finds items by their path template", () => {
 test("run: new items go through find, the steps and the after steps", async () => {
   const dir = project();
   const config = loadConfig(dir);
-  await finish(startRun(config, { items: "new", by: "terminal" }));
+  await finish(startRun(config, { items: "start", by: "terminal" }));
 
   const state = computeState(config);
   const by = Object.fromEntries(state.items.map((i) => [i.id, i]));
@@ -289,4 +289,35 @@ test("api for scripts: outside Workflow the helper prints readable lines instead
     { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
   );
   expect(r).toBe(""); // nothing on stdout: a script's own output stays clean
+});
+
+test("run: start takes the source's new items and the unfinished ones, but not those waiting for a later time", async () => {
+  const sdk = new URL("../sdk/workflow.ts", import.meta.url).pathname;
+  const dir = project({
+    name: "start",
+    items: ["out/{id}.txt"],
+    find: { run: "printf 'fresh\\n'", label: "New things" },
+    steps: [
+      {
+        id: "make",
+        // "old" fails the first time (a marker file), "later" waits with a retry time an hour away
+        run: `case {id} in old) [ -e retry-ok ] || { touch retry-ok; exit 1; };; later) node --input-type=module -e 'const w = await import("${sdk}"); w.waiting("not yet", { retryAfterSeconds: 3600 })'; exit 75;; esac; mkdir -p out && touch out/{id}.txt`,
+        done: "out/{id}.txt",
+      },
+    ],
+  });
+  const config = loadConfig(dir);
+  expect(config.find?.label).toBe("New things");
+  await finish(startRun(config, { items: ["old", "later"], by: "terminal" }));
+  expect(
+    computeState(config)
+      .items.map((i) => `${i.id}:${i.status}`)
+      .sort(),
+  ).toEqual(["later:waiting", "old:failed"]);
+
+  await finish(startRun(config, { items: "start", by: "window" }));
+  const plan = readRuns(dir)[0].events.find((e) => e.step === "_plan")?.plan;
+  expect(plan).toEqual(["fresh", "old"]); // the new one first, then the failed one; "later" isn't due yet
+  const by = Object.fromEntries(computeState(config).items.map((i) => [i.id, i.status]));
+  expect(by).toEqual({ fresh: "done", old: "done", later: "waiting" });
 });

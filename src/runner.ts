@@ -25,7 +25,11 @@ import { effective, settingsEnv } from "./settings.ts";
 import { computeState, type ItemState } from "./state.ts";
 
 export type RunRequest = {
-  items: string[] | "new" | "failed" | "unfinished";
+  /**
+   * "start": the workflow from the beginning, as the evening timer runs it: its source (find) for new items,
+   * then those and every unfinished one (except those waiting with a retry time still ahead).
+   */
+  items: string[] | "start" | "failed" | "unfinished";
   /** Start every item at this step (default: its first step not done). */
   from?: string | null;
   /** Run only this step. */
@@ -125,9 +129,15 @@ async function go(
   const byId = new Map(computeState(config).items.map((i) => [i.id, i]));
 
   let ids: string[];
-  if (req.items === "new") {
-    ids = config.find ? await find(ctx) : [];
-    ids = ids.filter((id) => byId.get(id)?.status !== "done");
+  if (req.items === "start") {
+    const found = config.find ? await find(ctx) : [];
+    const now = Date.now();
+    const unfinished = [...byId.values()]
+      .filter((i) => i.status !== "done")
+      // a step that said when to try again isn't tried before then
+      .filter((i) => !(i.status === "waiting" && i.at && (i.steps[i.at].retryAfter ?? 0) > now))
+      .map((i) => i.id);
+    ids = [...new Set([...found.filter((id) => byId.get(id)?.status !== "done"), ...unfinished])];
   } else if (req.items === "failed") {
     ids = [...byId.values()].filter((i) => i.status === "failed" || i.status === "waiting").map((i) => i.id);
   } else if (req.items === "unfinished") {

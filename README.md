@@ -1,7 +1,7 @@
 # Workflow
 
 A desktop app that shows a project's pipeline live and lets you drive it: where every item stands, what each
-step produced, what failed and why, and buttons to find new items, run, retry, redo from any step, or stop.
+step produced, what failed and why, and buttons to start it, retry, redo from any step, or stop.
 
 A project describes its pipeline in a `workflow.json` at its root: how items are found, the steps (each a
 command run once per item, with the file it leaves behind when done), the steps run once afterwards (build,
@@ -28,7 +28,7 @@ From a terminal or a timer (same runs, same log, visible in the window):
 
 ```sh
 node app/cli.ts status ~/dev/islamqa
-node app/cli.ts run ~/dev/islamqa --new          # find new items, take them through the pipeline
+node app/cli.ts run ~/dev/islamqa                # start: new and unfinished items, then the end steps
 node app/cli.ts run ~/dev/islamqa --failed       # retry what failed or waited
 ```
 

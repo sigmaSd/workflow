@@ -204,7 +204,7 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         if (!p.trusted) return json({ error: "trust this project's workflow.json first" }, 403);
         const items = body.items;
         const ok =
-          items === "new" ||
+          items === "start" ||
           items === "failed" ||
           items === "unfinished" ||
           (Array.isArray(items) &&
@@ -257,8 +257,9 @@ function snapshot(config: Config, trusted: boolean, previous: Command[] | null) 
       dir: config.dir,
       name: config.name,
       noun: config.item.noun,
-      hasFind: config.find !== null,
-      findAbout: config.find?.about ?? "",
+      find: config.find
+        ? { label: config.find.label, hint: config.find.hint, about: config.find.about }
+        : null,
       steps: config.steps.map(({ id, label, hint, about, outputs }) => ({
         id,
         label,

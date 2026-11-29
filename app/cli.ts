@@ -1,7 +1,8 @@
 // Workflow from a terminal or a timer, without the window: the same runner and the same run log, so the
 // window shows these runs too (and can stop them: it sends SIGTERM, which stops the commands here).
 //
-//   node app/cli.ts run <folder> --new                 find new items and take them through the pipeline
+//   node app/cli.ts run <folder>                       start: the source's new items and every unfinished one,
+//                                                      through the steps, then the steps at the end
 //   node app/cli.ts run <folder> --failed              retry what failed or waited
 //   node app/cli.ts run <folder> --items a,b [--from step | --only step]
 //   node app/cli.ts status <folder>                    where every item stands
@@ -14,7 +15,7 @@ import { startRun, type RunRequest } from "../src/runner.ts";
 import { computeState } from "../src/state.ts";
 
 const USAGE = `usage:
-  node app/cli.ts run <folder> (--new | --failed | --unfinished | --items a,b,…) [--from <step> | --only <step>]
+  node app/cli.ts run <folder> [--failed | --unfinished | --items a,b,… [--from <step> | --only <step>]]
   node app/cli.ts status <folder>`;
 
 function arg(name: string): string | null {
@@ -49,14 +50,10 @@ async function main(): Promise<number> {
   }
 
   let items: RunRequest["items"];
-  if (process.argv.includes("--new")) items = "new";
-  else if (process.argv.includes("--failed")) items = "failed";
+  if (process.argv.includes("--failed")) items = "failed";
   else if (process.argv.includes("--unfinished")) items = "unfinished";
   else if (arg("--items")) items = arg("--items")!.split(",").filter(Boolean);
-  else {
-    console.error(USAGE);
-    return 2;
-  }
+  else items = "start"; // the workflow from the beginning, as the window's Start (--new: its old name)
   const h = startRun(config, { items, from: arg("--from"), only: arg("--only"), by: "terminal" });
   if ("busy" in h) {
     console.error(`a run is already going in ${config.dir} (${h.busy.runId}, pid ${h.busy.pid})`);

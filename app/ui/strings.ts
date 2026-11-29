@@ -18,9 +18,9 @@ export const S = {
   removed: "(removed)",
   trust: "Trust and continue",
 
-  findNew: (items: string) => `Find new ${items}`,
-  findNewHelp: (items: string) =>
-    `Runs the project's Find (the ⓘ on its box says what it looks at), then takes each new one of the ${items} through every step, and the steps at the end.`,
+  start: "▶ Start",
+  startHelp:
+    "Runs the workflow from the beginning: its first box looks for new items (when it has one), then the new ones and every unfinished one go through the steps, and the steps at the end follow. The same as the evening timer.",
   run: "Run",
   runFailed: "Retry failed and waiting",
   runUnfinished: "Run everything unfinished",

@@ -22,7 +22,7 @@ export type RunInfo = {
   started: number;
   /** "window" or "terminal" (the command line, the timer). */
   by: string;
-  items: string[] | "new" | "failed" | "unfinished";
+  items: string[] | "start" | "failed" | "unfinished";
   from: string | null;
   only: string | null;
   /** The settings' environment variables used for this run. */

@@ -85,7 +85,8 @@ export type Config = {
   item: { noun: [string, string]; title: { file: string; field: string }[] };
   /** Path templates where existing items are found ({id} = one path segment). */
   items: string[];
-  find: { run: string; about: string } | null;
+  /** The workflow's source: a command printing new item ids, shown as the first box under its own label. */
+  find: { run: string; label: string; hint: string; about: string } | null;
   steps: Step[];
   after: AfterStep[];
   settings: Setting[];
@@ -229,7 +230,12 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
   let find: Config["find"] = null;
   if (raw.find !== undefined) {
     if (isObj(raw.find) && str(raw.find.run))
-      find = { run: raw.find.run, about: str(raw.find.about) ? raw.find.about : "" };
+      find = {
+        run: raw.find.run,
+        label: str(raw.find.label) ? raw.find.label : "Find",
+        hint: str(raw.find.hint) ? raw.find.hint : "",
+        about: str(raw.find.about) ? raw.find.about : "",
+      };
     else problems.push(`"find" needs "run"`);
   }
 

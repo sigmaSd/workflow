@@ -61,5 +61,8 @@ export default defineConfig({
     dts: false,
     // dependencies bundled in: a package will need no node_modules (Electron itself is the runtime)
     deps: { alwaysBundle: [/.*/], neverBundle: ["electron"], onlyBundle: false },
+    // a package's ES module build ("module") before its CommonJS one: jsonc-parser's CommonJS build loads its
+    // parts at run time (require("./impl/format")), which a bundle doesn't have, and Electron failed to start
+    inputOptions: { resolve: { mainFields: ["module", "main"] } },
   },
 });

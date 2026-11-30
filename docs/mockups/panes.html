@@ -7,6 +7,8 @@
     loop of steps for each item, blocks run once after. Edit keeps ＋ on the arrows, dragging, the bin.
   - A divider to drag between the flow and the list (remembered; double-click fits the flow's height).
   - Below: the list, or what was clicked (an episode, a block, its log) in its place, with "Back to the list".
+  - That pane docks below the flow or beside it, on the right (the user, 1 Dec 2026: "can the bottom pane be
+    dockable"): a switch at its top right; each place keeps its own size; a narrow window keeps it below.
   Sample data shaped like islamqa's; nothing runs or saves. Light and dark follow the system.
 -->
 <html lang="en">
@@ -291,6 +293,64 @@
       #divider.drag::before {
         background: var(--accent);
         width: 72px;
+      }
+      /* docked on the right: the flow takes the rest of the width, the divider goes up and down */
+      .panes.right {
+        flex-direction: row;
+      }
+      .panes.right #flowpane {
+        height: auto;
+        flex: 1;
+        min-width: 320px;
+      }
+      .panes.right #divider {
+        width: 14px;
+        height: auto;
+        cursor: col-resize;
+      }
+      .panes.right #divider::before {
+        width: 4px;
+        height: 44px;
+        transition:
+          background 0.15s,
+          height 0.15s;
+      }
+      .panes.right #divider:hover::before,
+      .panes.right #divider.drag::before {
+        width: 4px;
+        height: 72px;
+      }
+      .panes.right #bottom {
+        flex: none;
+        width: var(--side-w, 600px);
+        min-width: 340px;
+      }
+      .seg.dock {
+        margin-left: 8px;
+        padding: 2px;
+      }
+      .seg.dock button {
+        padding: 3px 6px;
+      }
+      .panes.right .list-head {
+        flex-wrap: nowrap;
+      }
+      .panes.right .list-head .filter {
+        padding: 2px 8px;
+      }
+      .panes.right .list-head > .muted {
+        display: none;
+      }
+      .panes.right .list-head input {
+        width: auto;
+        flex: 1;
+        min-width: 70px;
+      }
+      .panes.right .row {
+        grid-template-columns: 18px auto minmax(0, 1fr) 64px;
+      }
+      .panes.right .row > span:nth-child(4) {
+        display: none;
       }
       #bottom {
         flex: 1;
@@ -1048,8 +1108,7 @@
       <div
         id="divider"
         role="separator"
-        aria-orientation="horizontal"
-        title="Drag to share the height · double-click: the flow's own height"
+        title="Drag to share the room · double-click: back to a good size"
       ></div>
       <div id="bottom"></div>
     </div>
@@ -1075,6 +1134,10 @@
         back: '<path d="M14.5 6l-6 6 6 6"/>',
         check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
         undo: '<path d="M9 14.5L4 9.5l5-5"/><path d="M4 9.5h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+        dockBottom:
+          '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 13.5h18v4a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z" fill="currentColor" stroke="none" opacity=".45"/>',
+        dockRight:
+          '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M14 4h4.5A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5H14z" fill="currentColor" stroke="none" opacity=".45"/>',
         bell: '<path d="M6 9a6 6 0 0 1 12 0c0 6.5 2.5 8.5 2.5 8.5h-17S6 15.5 6 9z"/><path d="M10.2 20.5a2 2 0 0 0 3.6 0"/>',
       };
       const icon = (n, c = "") => {
@@ -1568,6 +1631,58 @@
         draw();
       }
 
+      // ---- where the list's pane is: below the flow, or beside it on the right (kept) ----
+      let dock = "bottom";
+      try {
+        dock = localStorage.getItem("workflow.dock") === "right" ? "right" : "bottom";
+      } catch {}
+      const NARROW = 1100; // under this width, side by side would leave neither enough room: below
+      const placed = () => (innerWidth < NARROW ? "bottom" : dock);
+      function setDock(d) {
+        dock = d;
+        try {
+          localStorage.setItem("workflow.dock", d);
+        } catch {}
+        if (d === "right" && innerWidth < NARROW)
+          toast("The window is too narrow: it stays below until it is wider");
+        applyDock();
+        drawBottom();
+      }
+      function applyDock() {
+        $(".panes").classList.toggle("right", placed() === "right");
+      }
+      addEventListener("resize", () => {
+        applyDock();
+        drawBottom();
+      });
+      function dockControl() {
+        const at = placed();
+        return h(
+          "div",
+          { class: "seg dock", role: "group", "aria-label": "Where this pane goes" },
+          h(
+            "button",
+            {
+              class: at === "bottom" ? "on" : "",
+              title: "Below the flow",
+              "aria-label": "Below the flow",
+              onclick: () => setDock("bottom"),
+            },
+            icon("dockBottom", "sm"),
+          ),
+          h(
+            "button",
+            {
+              class: at === "right" ? "on" : "",
+              title: "Beside the flow, on the right",
+              "aria-label": "Beside the flow",
+              onclick: () => setDock("right"),
+            },
+            icon("dockRight", "sm"),
+          ),
+        );
+      }
+
       // ---- the bottom pane: the list, or what was clicked in its place ----
       function show(view) {
         ui.view = view;
@@ -1575,6 +1690,10 @@
         $("#bottom").scrollTop = 0;
       }
       function drawBottom() {
+        drawPane();
+        $("#bottom").querySelector(".list-head, .detail-head")?.append(dockControl());
+      }
+      function drawPane() {
         const v = ui.view;
         if (v.kind === "list") {
           const shown = items.filter(
@@ -1863,6 +1982,15 @@
 
       // ---- the divider: the flow's height, dragged (kept), or its own height on a double-click ----
       const KEY = "workflow.flowHeight";
+      const SIDE = "workflow.sideWidth";
+      function setSideW(px) {
+        const max = $(".panes").clientWidth - 340;
+        const v = Math.max(340, Math.min(max, Math.round(px)));
+        document.documentElement.style.setProperty("--side-w", `${v}px`);
+        try {
+          localStorage.setItem(SIDE, String(v));
+        } catch {}
+      }
       function setFlowH(px) {
         const max = $(".panes").clientHeight - 140;
         const v = Math.max(110, Math.min(max, Math.round(px)));
@@ -1879,9 +2007,11 @@
         const d = $("#divider");
         d.setPointerCapture(e.pointerId);
         d.classList.add("drag");
-        const y0 = e.clientY;
+        const [x0, y0] = [e.clientX, e.clientY];
         const h0 = $("#flowpane").offsetHeight;
-        const move = (ev) => setFlowH(h0 + ev.clientY - y0);
+        const w0 = $("#bottom").offsetWidth;
+        const move = (ev) =>
+          placed() === "right" ? setSideW(w0 - (ev.clientX - x0)) : setFlowH(h0 + ev.clientY - y0);
         const up = () => {
           d.classList.remove("drag");
           d.removeEventListener("pointermove", move);
@@ -1890,7 +2020,12 @@
         d.addEventListener("pointermove", move);
         d.addEventListener("pointerup", up);
       });
-      $("#divider").addEventListener("dblclick", () => setFlowH($(".flow").offsetHeight + 2));
+      // double-click: below, the flow at its own height; beside, the pane back to 40% of the width
+      $("#divider").addEventListener("dblclick", () =>
+        placed() === "right"
+          ? setSideW($(".panes").clientWidth * 0.4)
+          : setFlowH($(".flow").offsetHeight + 2),
+      );
 
       // ---- a pretend run: the waiting episode goes through, then the blocks at the end ----
       function start() {
@@ -1942,6 +2077,11 @@
         drawFlow();
         drawBottom();
       }
+      try {
+        const w = Number(localStorage.getItem(SIDE));
+        if (w) document.documentElement.style.setProperty("--side-w", `${w}px`);
+      } catch {}
+      applyDock();
       draw();
       // the height last chosen, else the flow's own (at most two thirds of the room)
       const fit = Math.min($(".flow").offsetHeight + 2, $(".panes").clientHeight * 0.66);

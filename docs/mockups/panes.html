@@ -1,0 +1,1951 @@
+<!doctype html>
+<!--
+  Mockup (not the app): the window as two panes, asked for by the user on 1 Dec 2026 after trying the vertical
+  flow ("I could see everything with one glance" with the horizontal one; the flow scrolled away with the list;
+  the inspector squeezed everything).
+  - The flow on top, left to right, the whole width, its own scrolling: blocks run once before the items, the
+    loop of steps for each item, blocks run once after. Edit keeps ＋ on the arrows, dragging, the bin.
+  - A divider to drag between the flow and the list (remembered; double-click fits the flow's height).
+  - Below: the list, or what was clicked (an episode, a block, its log) in its place, with "Back to the list".
+  Sample data shaped like islamqa's; nothing runs or saves. Light and dark follow the system.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Workflow · panes mockup</title>
+    <style>
+      :root {
+        --bg: #f5f6f8;
+        --canvas: #f0f2f5;
+        --grid: #d3d8df;
+        --panel: #fff;
+        --panel-2: #f8f9fb;
+        --text: #1d2330;
+        --muted: #6b7280;
+        --faint: #9aa1ac;
+        --line: #e3e6eb;
+        --line-strong: #b9c0ca;
+        --chip: #eef0f3;
+        --accent: #1e8fa3;
+        --accent-soft: #e3f3f6;
+        --purple: #6941c6;
+        --purple-soft: #f1ecfd;
+        --ok: #18794e;
+        --ok-soft: #e6f4ec;
+        --warn: #b54708;
+        --warn-soft: #fff4e5;
+        --danger: #b42318;
+        --danger-soft: #fdecea;
+        --on-accent: #fff;
+        --term-bg: #12161c;
+        --term-text: #d6dbe3;
+        --shadow: 0 1px 2px rgb(16 24 40 / 0.05), 0 3px 10px rgb(16 24 40 / 0.06);
+        color-scheme: light;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #15181e;
+          --canvas: #13161b;
+          --grid: #262b34;
+          --panel: #1d2129;
+          --panel-2: #191d24;
+          --text: #e4e7ec;
+          --muted: #9aa3b2;
+          --faint: #697284;
+          --line: #2f3440;
+          --line-strong: #4a515e;
+          --chip: #2b303a;
+          --accent: #3db4c8;
+          --accent-soft: #173a41;
+          --purple: #b692f6;
+          --purple-soft: #2a2242;
+          --ok: #47cd89;
+          --ok-soft: #15301f;
+          --warn: #fdb022;
+          --warn-soft: #33270f;
+          --danger: #f97066;
+          --danger-soft: #3a1d1c;
+          --on-accent: #0b1d21;
+          --term-bg: #0d1014;
+          --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 14px rgb(0 0 0 / 0.25);
+          color-scheme: dark;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        background: var(--bg);
+        color: var(--text);
+        font:
+          14px/1.45 system-ui,
+          "Cantarell",
+          "Noto Sans",
+          sans-serif;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+        color: inherit;
+      }
+      code,
+      .mono {
+        font-family: ui-monospace, "Cascadia Code", "DejaVu Sans Mono", monospace;
+      }
+      .ic {
+        display: inline-flex;
+        width: 16px;
+        height: 16px;
+        flex: none;
+      }
+      .ic svg {
+        width: 100%;
+        height: 100%;
+      }
+      .ic.sm {
+        width: 13px;
+        height: 13px;
+      }
+      button {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        border: 1px solid var(--line);
+        background: var(--panel);
+        border-radius: 8px;
+        padding: 4px 11px;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        border-color: var(--line-strong);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      button.primary {
+        background: var(--accent);
+        border-color: transparent;
+        color: var(--on-accent);
+        font-weight: 500;
+      }
+      button.link {
+        border: none;
+        background: none;
+        padding: 0 2px;
+        color: var(--accent);
+      }
+      button.link:hover {
+        text-decoration: underline;
+      }
+      button.small {
+        padding: 2px 8px;
+        font-size: 12.5px;
+      }
+      button.danger {
+        color: var(--danger);
+        border-color: transparent;
+        background: none;
+      }
+      .muted {
+        color: var(--muted);
+      }
+      .grow {
+        flex: 1;
+      }
+
+      /* the window's title bar and the project's heading */
+      .titlebar {
+        flex: none;
+        height: 44px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 16px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--line);
+      }
+      .titlebar b {
+        font-weight: 600;
+      }
+      .titlebar span {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .head {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 12px 20px 10px;
+        flex-wrap: wrap;
+      }
+      .head h1 {
+        margin: 0;
+        font-size: 20px;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .sched {
+        color: var(--accent);
+        border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+        font-size: 13px;
+      }
+      .running {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--accent);
+        font-size: 13px;
+      }
+      .running i {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--accent);
+        animation: pulse 1s infinite;
+      }
+      .seg {
+        display: inline-flex;
+        background: var(--chip);
+        border-radius: 10px;
+        padding: 3px;
+        gap: 2px;
+      }
+      .seg button {
+        border: none;
+        background: none;
+        color: var(--muted);
+        padding: 4px 11px;
+        border-radius: 7px;
+        font-size: 13px;
+      }
+      .seg button.on {
+        background: var(--panel);
+        color: var(--text);
+        box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+      }
+      .seg.wide {
+        display: flex;
+      }
+      .seg.wide button {
+        flex: 1;
+        justify-content: center;
+        padding: 6px;
+      }
+
+      /* the two panes and the divider between them */
+      .panes {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        padding: 0 20px 16px;
+      }
+      #flowpane {
+        flex: none;
+        height: var(--flow-h, 330px);
+        min-height: 110px;
+        overflow: auto;
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        background-color: var(--canvas);
+        background-image: radial-gradient(circle, var(--grid) 1px, transparent 1.3px);
+        background-size: 20px 20px;
+        scrollbar-width: thin;
+      }
+      #divider {
+        flex: none;
+        height: 14px;
+        cursor: row-resize;
+        display: grid;
+        place-items: center;
+        touch-action: none;
+      }
+      #divider::before {
+        content: "";
+        width: 44px;
+        height: 4px;
+        border-radius: 2px;
+        background: var(--line-strong);
+        transition:
+          background 0.15s,
+          width 0.15s;
+      }
+      #divider:hover::before,
+      #divider.drag::before {
+        background: var(--accent);
+        width: 72px;
+      }
+      #bottom {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        background: var(--panel);
+        scrollbar-width: thin;
+      }
+
+      /* the flow: left to right, wrapping into lanes */
+      .flow {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: stretch;
+        row-gap: 22px;
+        padding: 18px 20px 20px;
+        min-width: min-content;
+      }
+      .flow > .group {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        row-gap: 18px;
+      }
+      .pill {
+        align-self: center;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 28px;
+        padding: 0 11px;
+        border-radius: 999px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 12px;
+        white-space: nowrap;
+        box-shadow: var(--shadow);
+      }
+      .loop {
+        display: flex;
+        flex-direction: column;
+        padding: 8px 10px 10px;
+        border-radius: 18px;
+        border: 1.5px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+        background: linear-gradient(
+          180deg,
+          color-mix(in srgb, var(--accent) 9%, transparent),
+          color-mix(in srgb, var(--accent) 3%, transparent)
+        );
+      }
+      .loop-head {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 12.5px;
+        padding: 0 4px 8px;
+      }
+      .loop-head .badge {
+        width: 22px;
+        height: 22px;
+        border-radius: 7px;
+        display: grid;
+        place-items: center;
+        background: var(--accent);
+        color: var(--on-accent);
+      }
+      .loop-head .badge .ic {
+        width: 13px;
+        height: 13px;
+      }
+      .loop-head b {
+        font-weight: 600;
+      }
+      .loop-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: stretch;
+        row-gap: 14px;
+      }
+      .loop-empty {
+        width: 230px;
+        min-height: 110px;
+        border: 1.5px dashed var(--line-strong);
+        border-radius: 12px;
+        background: none;
+        color: var(--muted);
+        justify-content: center;
+        flex-direction: column;
+      }
+
+      /* the arrow between two blocks: its pile of waiting items; in Edit, ＋ */
+      .arr {
+        position: relative;
+        flex: none;
+        width: 40px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .arr::before {
+        content: "";
+        position: absolute;
+        left: 6px;
+        right: 10px;
+        top: 50%;
+        height: 2px;
+        margin-top: -1px;
+        background: var(--line-strong);
+        border-radius: 1px;
+      }
+      .arr::after {
+        content: "";
+        position: absolute;
+        right: 4px;
+        top: 50%;
+        margin-top: -5px;
+        border: 5px solid transparent;
+        border-right: 0;
+        border-left: 6px solid var(--line-strong);
+      }
+      .arr.inloop::before {
+        background: color-mix(in srgb, var(--accent) 60%, var(--line-strong));
+      }
+      .arr.inloop::after {
+        border-left-color: color-mix(in srgb, var(--accent) 60%, var(--line-strong));
+      }
+      .arr .plus {
+        position: relative;
+        z-index: 1;
+        width: 22px;
+        height: 22px;
+        padding: 0;
+        border-radius: 50%;
+        justify-content: center;
+        border-color: var(--line-strong);
+        color: var(--muted);
+        opacity: 0.45;
+        transform: scale(0.8);
+        transition: all 0.15s;
+      }
+      .arr:hover .plus {
+        opacity: 1;
+        transform: scale(1);
+      }
+      .arr .plus:hover {
+        color: var(--accent);
+        border-color: var(--accent);
+      }
+      .arr .pile {
+        position: absolute;
+        top: calc(50% + 7px);
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        font-size: 10.5px;
+        color: var(--accent);
+      }
+      .arr .pile i {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--accent);
+      }
+      body.dragging .arr .plus {
+        display: none;
+      }
+      body.dragging .arr {
+        border-radius: 8px;
+        outline: 1.5px dashed transparent;
+      }
+      body.dragging .arr.over {
+        background: var(--accent-soft);
+        outline-color: var(--accent);
+      }
+      body.drag-gives .arr[data-list="each"],
+      body.drag-gives .arr[data-list="after"] {
+        opacity: 0.25;
+      }
+
+      /* a block */
+      .box {
+        position: relative;
+        flex: none;
+        width: 196px;
+        padding: 9px 11px 10px;
+        border-radius: 12px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        box-shadow: var(--shadow);
+        cursor: pointer;
+        display: flex;
+        flex-direction: column;
+      }
+      .box:hover {
+        border-color: var(--line-strong);
+      }
+      .box.sel {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+      }
+      .box.busy {
+        border-color: var(--accent);
+        animation: glow 1.6s ease-in-out infinite;
+      }
+      .box.ghost {
+        opacity: 0.35;
+      }
+      .box.tint-ok {
+        background: color-mix(in srgb, var(--ok) 7%, var(--panel));
+        border-color: color-mix(in srgb, var(--ok) 40%, var(--line));
+      }
+      .box.tint-wait {
+        background: color-mix(in srgb, var(--warn) 7%, var(--panel));
+        border-color: color-mix(in srgb, var(--warn) 40%, var(--line));
+      }
+      .bh {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+      }
+      .tile {
+        flex: none;
+        width: 24px;
+        height: 24px;
+        border-radius: 7px;
+        display: grid;
+        place-items: center;
+        font-size: 12.5px;
+        font-weight: 700;
+      }
+      .tile .ic {
+        width: 14px;
+        height: 14px;
+      }
+      .each .tile {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .once .tile {
+        background: var(--purple-soft);
+        color: var(--purple);
+      }
+      .bh b {
+        font-weight: 600;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .kind {
+        margin-left: auto;
+        flex: none;
+        font-size: 10.5px;
+        font-weight: 600;
+        padding: 0 6px;
+        border-radius: 999px;
+      }
+      .each .kind {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .once .kind {
+        background: var(--purple-soft);
+        color: var(--purple);
+      }
+      .hint {
+        margin-top: 3px;
+        color: var(--muted);
+        font-size: 12px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .bar {
+        display: flex;
+        height: 5px;
+        border-radius: 3px;
+        overflow: hidden;
+        background: var(--chip);
+        margin-top: 8px;
+      }
+      .bar i {
+        height: 100%;
+        transition: width 0.3s;
+      }
+      .bar .o {
+        background: var(--ok);
+      }
+      .bar .w {
+        background: var(--warn);
+      }
+      .bar .r {
+        background: var(--accent);
+      }
+      .bar .f {
+        background: var(--danger);
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        margin-top: 6px;
+      }
+      .chip {
+        font-size: 11.5px;
+        padding: 0 7px;
+        border-radius: 999px;
+        border: 1px solid;
+      }
+      .chip.ok {
+        color: var(--ok);
+        border-color: color-mix(in srgb, var(--ok) 40%, transparent);
+      }
+      .chip.wait {
+        color: var(--warn);
+        border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+      }
+      .chip.todo {
+        color: var(--muted);
+        border-color: var(--line);
+      }
+      .chip.run {
+        color: var(--accent);
+        border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+      }
+      .setting {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 7px;
+      }
+      .setting select,
+      .setting input {
+        font-size: 12px;
+        padding: 1px 4px;
+        border-radius: 6px;
+        border: 1px solid var(--line);
+        background: var(--bg);
+        min-width: 0;
+      }
+      .setting input {
+        width: 52px;
+      }
+      .foot {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: auto;
+        padding-top: 6px;
+        font-size: 12px;
+        color: var(--muted);
+        flex-wrap: wrap;
+      }
+      .tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        font-size: 11px;
+        padding: 0 6px;
+        border-radius: 6px;
+        background: var(--purple-soft);
+        color: var(--purple);
+        font-weight: 600;
+      }
+      .switch {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .switch input {
+        position: absolute;
+        opacity: 0;
+        width: 1px;
+        height: 1px;
+      }
+      .switch .track {
+        width: 26px;
+        height: 15px;
+        border-radius: 999px;
+        background: var(--chip);
+        border: 1px solid var(--line-strong);
+        position: relative;
+      }
+      .switch .track::after {
+        content: "";
+        position: absolute;
+        top: 1px;
+        left: 1px;
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        background: var(--muted);
+        transition: transform 0.15s;
+      }
+      .switch input:checked + .track {
+        background: var(--accent);
+        border-color: var(--accent);
+      }
+      .switch input:checked + .track::after {
+        transform: translateX(11px);
+        background: var(--on-accent);
+      }
+      .tools {
+        position: absolute;
+        top: -12px;
+        right: 8px;
+        display: flex;
+        gap: 1px;
+        padding: 2px;
+        border-radius: 8px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        opacity: 0;
+        transition: opacity 0.15s;
+        box-shadow: var(--shadow);
+      }
+      .box:hover .tools,
+      .box.sel .tools {
+        opacity: 1;
+      }
+      .tools button {
+        border: none;
+        padding: 3px 5px;
+        background: none;
+        color: var(--muted);
+      }
+      .tools button:hover {
+        color: var(--text);
+        background: var(--chip);
+      }
+      .tools button.del:hover {
+        color: var(--danger);
+        background: var(--danger-soft);
+      }
+      body.locked .tools,
+      body.locked .arr .plus {
+        display: none;
+      }
+      .draft {
+        cursor: default;
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+        width: 250px;
+      }
+      .draft .where {
+        font-size: 12px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .draft.each .where {
+        color: var(--accent);
+      }
+      .draft.once .where {
+        color: var(--purple);
+      }
+      .draft input.f {
+        width: 100%;
+        margin-top: 6px;
+        padding: 4px 7px;
+        border-radius: 7px;
+        border: 1px solid var(--line);
+        background: var(--bg);
+        font-size: 12.5px;
+      }
+      .draft .acts {
+        display: flex;
+        gap: 6px;
+        margin-top: 8px;
+        align-items: center;
+      }
+      .draft label.sw {
+        margin-top: 7px;
+      }
+
+      /* the bottom pane: the list, or what was clicked */
+      .list-head {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 10px 14px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--line);
+        flex-wrap: wrap;
+      }
+      .filter {
+        font-size: 12.5px;
+        padding: 2px 10px;
+        border-radius: 999px;
+      }
+      .filter.on {
+        background: var(--accent-soft);
+        border-color: var(--accent);
+      }
+      .list-head input {
+        margin-left: auto;
+        padding: 4px 9px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: var(--bg);
+        width: 220px;
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 18px auto minmax(0, 1fr) auto 70px;
+        gap: 12px;
+        align-items: center;
+        padding: 8px 14px;
+        border-bottom: 1px solid var(--line);
+        cursor: pointer;
+      }
+      .row:hover {
+        background: color-mix(in srgb, var(--text) 3%, transparent);
+      }
+      .dots {
+        display: flex;
+        gap: 4px;
+      }
+      .dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+      }
+      .dot.done {
+        background: var(--ok);
+      }
+      .dot.waiting {
+        background: var(--warn);
+      }
+      .dot.running {
+        background: var(--accent);
+        animation: pulse 1s infinite;
+      }
+      .dot.todo {
+        border: 1.5px solid var(--line-strong);
+      }
+      .row .t {
+        min-width: 0;
+      }
+      .row .t div:first-child {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        direction: rtl;
+        text-align: left;
+      }
+      .row .id {
+        font:
+          12px ui-monospace,
+          monospace;
+        color: var(--muted);
+      }
+      .st {
+        font-size: 11.5px;
+        padding: 1px 7px;
+        border-radius: 999px;
+        border: 1px solid;
+      }
+      .st.done {
+        color: var(--ok);
+        border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+      }
+      .st.waiting {
+        color: var(--warn);
+        border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+      }
+      .st.running {
+        color: var(--accent);
+        border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+      }
+      .st.todo {
+        color: var(--muted);
+        border-color: var(--line);
+      }
+      .when {
+        font-size: 12px;
+        color: var(--muted);
+        text-align: right;
+      }
+      .detail-head {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 10px 16px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--line);
+      }
+      .detail-head h2 {
+        margin: 0;
+        font-size: 15px;
+      }
+      .detail {
+        padding: 6px 16px 18px;
+        max-width: 980px;
+      }
+      .trail-step {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 9px 0;
+        border-bottom: 1px solid var(--line);
+        flex-wrap: wrap;
+      }
+      .trail-step b {
+        min-width: 90px;
+      }
+      .term {
+        background: var(--term-bg);
+        color: var(--term-text);
+        border-radius: 10px;
+        padding: 10px 12px;
+        font:
+          12px/1.6 ui-monospace,
+          monospace;
+        white-space: pre-wrap;
+        margin-top: 10px;
+      }
+      .term .g {
+        color: #57d996;
+      }
+      .term .d {
+        color: #7d8696;
+      }
+      .term .p {
+        color: #5fd0e0;
+      }
+      .ed {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px 22px;
+        margin-top: 10px;
+      }
+      .ed .full {
+        grid-column: 1 / -1;
+      }
+      .ed label.l {
+        display: block;
+        font-size: 11.5px;
+        font-weight: 650;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--muted);
+        margin-bottom: 5px;
+      }
+      .ed input,
+      .ed textarea,
+      .ed select {
+        width: 100%;
+        padding: 6px 9px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: var(--bg);
+      }
+      .ed textarea {
+        font:
+          12.5px ui-monospace,
+          monospace;
+      }
+      .help {
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 4px;
+      }
+
+      #toast {
+        position: fixed;
+        left: 50%;
+        bottom: 22px;
+        transform: translate(-50%, 20px);
+        opacity: 0;
+        pointer-events: none;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 10px 8px 14px;
+        border-radius: 12px;
+        background: var(--text);
+        color: var(--bg);
+        transition: all 0.2s;
+        font-size: 13px;
+        z-index: 10;
+      }
+      #toast.show {
+        opacity: 1;
+        transform: translate(-50%, 0);
+        pointer-events: auto;
+      }
+      #toast button {
+        border: none;
+        background: color-mix(in srgb, var(--bg) 18%, transparent);
+        color: var(--bg);
+        font-weight: 600;
+        padding: 3px 9px;
+      }
+      .mock {
+        position: fixed;
+        right: 16px;
+        bottom: 16px;
+        z-index: 5;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 10px;
+        border-radius: 10px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        box-shadow: var(--shadow);
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .mock b {
+        color: var(--purple);
+        letter-spacing: 0.06em;
+        font-size: 10.5px;
+      }
+      @keyframes pulse {
+        50% {
+          opacity: 0.35;
+        }
+      }
+      @keyframes glow {
+        50% {
+          box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 20%, transparent);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body class="locked">
+    <div class="titlebar"><b>Workflow</b><span>0.1.0</span></div>
+    <div class="head" id="head"></div>
+    <div class="panes">
+      <div id="flowpane"></div>
+      <div
+        id="divider"
+        role="separator"
+        aria-orientation="horizontal"
+        title="Drag to share the height · double-click: the flow's own height"
+      ></div>
+      <div id="bottom"></div>
+    </div>
+    <div class="mock"><b>MOCKUP</b> sample data · nothing runs or saves</div>
+    <div id="toast" role="status"></div>
+
+    <script>
+      const ICONS = {
+        play: '<path d="M7.5 5.2v13.6a.8.8 0 0 0 1.2.7l10.8-6.8a.8.8 0 0 0 0-1.4L8.7 4.5a.8.8 0 0 0-1.2.7z" fill="currentColor"/>',
+        stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor"/>',
+        plus: '<path d="M12 5v14M5 12h14"/>',
+        trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4.5h6V7"/>',
+        pencil: '<path d="M4 20h4L19.3 8.7a2.1 2.1 0 0 0-3-3L5 17v3zM14.5 7.5l2 2"/>',
+        lock: '<rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+        repeat:
+          '<path d="M17 2.5l3.5 3.5L17 9.5"/><path d="M3.5 11.5V10a4 4 0 0 1 4-4h13"/><path d="M7 21.5L3.5 18 7 14.5"/><path d="M20.5 12.5V14a4 4 0 0 1-4 4h-13"/>',
+        once: '<circle cx="12" cy="12" r="8.5"/><path d="M10.5 9.5L12.5 8v8.5"/>',
+        inbox:
+          '<path d="M21.5 12.5h-5.5l-2 3h-4l-2-3H2.5"/><path d="M5.6 5.2L2.5 12.5V18a2 2 0 0 0 2 2h15a2 2 0 0 0 2-2v-5.5l-3.1-7.3A2 2 0 0 0 16.6 4H7.4a2 2 0 0 0-1.8 1.2z"/>',
+        flag: '<path d="M5 21.5V4"/><path d="M5 4.5h12.5l-2.5 4 2.5 4H5"/>',
+        clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/>',
+        chevron: '<path d="M6.5 9.5l5.5 5.5 5.5-5.5"/>',
+        back: '<path d="M14.5 6l-6 6 6 6"/>',
+        check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+        undo: '<path d="M9 14.5L4 9.5l5-5"/><path d="M4 9.5h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+        bell: '<path d="M6 9a6 6 0 0 1 12 0c0 6.5 2.5 8.5 2.5 8.5h-17S6 15.5 6 9z"/><path d="M10.2 20.5a2 2 0 0 0 3.6 0"/>',
+      };
+      const icon = (n, c = "") => {
+        const s = document.createElement("span");
+        s.className = `ic ${c}`;
+        s.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n]}</svg>`;
+        return s;
+      };
+      function h(tag, attrs = {}, ...kids) {
+        const e = document.createElement(tag);
+        for (const [k, v] of Object.entries(attrs)) {
+          if (v === false || v == null) continue;
+          if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+          else if (k === "value") e.value = v;
+          else if (v === true) e.setAttribute(k, "");
+          else e.setAttribute(k, v);
+        }
+        for (const k of kids.flat(Infinity)) if (k != null && k !== false) e.append(k);
+        return e;
+      }
+      const $ = (s) => document.querySelector(s);
+      const put = (el, ...kids) =>
+        el.replaceChildren(...kids.flat(Infinity).filter((k) => k != null && k !== false));
+      let uid = 0;
+      const B = (o) => ({ id: `b${++uid}`, hint: "", auto: true, ...o });
+
+      // sample data, shaped like islamqa's pipeline
+      const wf = {
+        before: [
+          B({
+            name: "New lives",
+            hint: "on the radio's YouTube channel",
+            cmd: "node pipeline/find.ts",
+            gives: true,
+            last: "1 new · 1 h ago",
+          }),
+        ],
+        each: [
+          B({
+            name: "Fetch",
+            hint: "details + Arabic subtitles",
+            cmd: "node pipeline/fetch.ts {id}",
+            done: "work/{id}/meta.json",
+            atATime: 1,
+          }),
+          B({
+            name: "Transcript",
+            hint: "numbered lines",
+            cmd: "node pipeline/prepare.ts {id}",
+            done: "data/transcripts/{id}.txt",
+          }),
+          B({
+            name: "Extract",
+            hint: "the Q&As, by a model",
+            cmd: "node scripts/claude-extract.ts {id}",
+            done: "work/{id}/extraction.json",
+            model: true,
+            atATime: 2,
+          }),
+          B({
+            name: "Check",
+            hint: "format, tags, line numbers",
+            cmd: "node pipeline/check.ts {id}",
+            done: "data/episodes/{id}.json",
+            retryFrom: "Extract",
+          }),
+        ],
+        after: [
+          B({
+            name: "Commit",
+            hint: "the new episodes",
+            cmd: "git add data && git commit -qm …",
+            last: "done · 1 h ago",
+          }),
+          B({ name: "Build", hint: "the site", cmd: "pnpm build", last: "done · 1 h ago" }),
+          B({ name: "Publish", hint: "to Cloudflare Pages", cmd: "pnpm run deploy", last: "done · 1 h ago" }),
+        ],
+      };
+      const dates = [
+        "2026 11 30",
+        "2026 11 27",
+        "2026 11 25",
+        "2026 11 24",
+        "2026 11 21",
+        "2026 11 19",
+        "2026 11 18",
+        "2026 11 14",
+        "2025 05 02",
+        "2025 05 05",
+        "2025 05 12",
+        "2025 05 14",
+      ];
+      const items = dates.map((d, n) => ({
+        id: [
+          "T8u7Mc12GLk",
+          "jIGTnUeDgtk",
+          "cLjheNdTti8",
+          "xS6wnPFed04",
+          "wb5xEeTUEXU",
+          "yUYSms2iC60",
+          "gT7hQadRk8Y",
+          "ZHWvj0AgdGs",
+          "i5hYwKkzmL8",
+          "ebH9c0S-M2Q",
+          "goQLyFQ-P30",
+          "Qp2LwX9aZk1",
+        ][n],
+        title: `فاسألوا أهل الذكر إن كنتم لا تعلمون ${d}`,
+        at: n === 0 ? 0 : 4,
+        st: n === 0 ? "waiting" : "done",
+        note: n === 0 ? "YouTube has no Arabic subtitles yet" : `${14 + ((n * 7) % 29)} Q&As saved`,
+        when: n === 0 ? "1 h ago" : n < 3 ? "28 h ago" : "29 h ago",
+      }));
+
+      const ui = { edit: false, view: { kind: "list" }, draft: null, drag: null, run: null, filter: "all" };
+      const lists = ["before", "each", "after"];
+      const locate = (b) => {
+        for (const l of lists) {
+          const i = wf[l].indexOf(b);
+          if (i >= 0) return { list: l, i };
+        }
+        return null;
+      };
+      const editable = () => ui.edit && !ui.run;
+
+      function toast(text, action) {
+        const t = $("#toast");
+        t.replaceChildren(
+          h("span", {}, text),
+          action
+            ? h(
+                "button",
+                { onclick: () => (action.fn(), t.classList.remove("show")) },
+                icon("undo", "sm"),
+                action.label,
+              )
+            : null,
+        );
+        t.classList.add("show");
+        clearTimeout(toast.t);
+        toast.t = setTimeout(() => t.classList.remove("show"), 5000);
+      }
+
+      // ---- counts per step, from where each item is ----
+      function counts(i) {
+        const c = { done: 0, waiting: 0, running: 0, todo: 0 };
+        for (const it of items) {
+          if (it.at > i) c.done++;
+          else if (it.at === i) c[it.st === "done" ? "todo" : it.st]++;
+          else c.todo++;
+        }
+        return c;
+      }
+
+      // ---- the heading ----
+      function drawHead() {
+        $("#head").replaceChildren(
+          h("h1", {}, "islamqa", icon("chevron", "sm")),
+          h(
+            "button",
+            { class: "primary", onclick: start },
+            icon(ui.run ? "stop" : "play", "sm"),
+            ui.run ? "Stop" : "Start",
+          ),
+          ui.run
+            ? h("span", { class: "running" }, h("i"), `Running · ${ui.run.text}`)
+            : h("button", { class: "sched" }, icon("clock", "sm"), "Every day at 23:30 · next: today 23:30"),
+          h("span", { class: "grow" }),
+          h(
+            "div",
+            { class: "seg" },
+            h(
+              "button",
+              { class: ui.edit ? "on" : "", onclick: () => setEdit(true) },
+              icon("pencil", "sm"),
+              "Edit",
+            ),
+            h(
+              "button",
+              { class: ui.edit ? "" : "on", onclick: () => setEdit(false) },
+              icon("lock", "sm"),
+              "Locked",
+            ),
+          ),
+        );
+      }
+      function setEdit(on) {
+        ui.edit = on;
+        ui.draft = null;
+        if (!on && ui.view.kind === "block") ui.view = { kind: "block", b: ui.view.b };
+        document.body.classList.toggle("locked", !on);
+        draw();
+      }
+
+      // ---- the flow ----
+      function arrow(list, i, inloop) {
+        const a = h("div", { class: `arr${inloop ? " inloop" : ""}`, "data-list": list });
+        const q =
+          list === "each" && ui.run
+            ? wf.each[i] && items.filter((it) => it.at === i && it.st === "queued").length
+            : 0;
+        if (q) a.append(h("span", { class: "pile" }, h("i"), String(q)));
+        if (!editable()) return a;
+        a.append(
+          h(
+            "button",
+            {
+              class: "plus",
+              title: list === "each" ? "Add a step for each item here" : "Add a block run once here",
+              onclick: () => ((ui.draft = { list, i }), drawFlow(), $(".draft input")?.focus()),
+            },
+            icon("plus", "sm"),
+          ),
+        );
+        a.addEventListener("dragover", (e) => {
+          if (!ui.drag || (ui.drag.gives && list !== "before")) return;
+          e.preventDefault();
+          a.classList.add("over");
+        });
+        a.addEventListener("dragleave", () => a.classList.remove("over"));
+        a.addEventListener("drop", (e) => {
+          e.preventDefault();
+          a.classList.remove("over");
+          moveTo(ui.drag, list, i);
+        });
+        return a;
+      }
+      // a list's blocks with the arrow into each and the one after the last; in the loop, the arrows at its two
+      // ends only in Edit (to add a step first or last)
+      function seq(list) {
+        const arr = wf[list];
+        const inloop = list === "each";
+        const out = [];
+        for (let i = 0; i <= arr.length; i++) {
+          const edge = i === 0 || i === arr.length;
+          if (!inloop || !edge || editable()) out.push(arrow(list, i, inloop));
+          if (ui.draft && ui.draft.list === list && ui.draft.i === i)
+            out.push(draftBox(list, i), h("div", { class: `arr${inloop ? " inloop" : ""}` }));
+          if (i < arr.length) out.push(box(arr[i], list, i));
+        }
+        return out;
+      }
+      function drawFlow() {
+        const loop = h(
+          "div",
+          { class: "loop" },
+          h(
+            "div",
+            { class: "loop-head" },
+            h("span", { class: "badge" }, icon("repeat")),
+            h("b", {}, "For each episode"),
+            h("span", { class: "muted" }, `· ${items.length} episodes, one behind the other`),
+          ),
+          h(
+            "div",
+            { class: "loop-row" },
+            wf.each.length || ui.draft?.list === "each"
+              ? seq("each")
+              : h(
+                  "button",
+                  { class: "loop-empty", onclick: () => ((ui.draft = { list: "each", i: 0 }), drawFlow()) },
+                  icon("plus"),
+                  "Add the first step",
+                ),
+          ),
+        );
+        $("#flowpane").replaceChildren(
+          h(
+            "div",
+            { class: "flow" },
+            h(
+              "div",
+              { class: "group" },
+              h(
+                "span",
+                { class: "pill", title: "Start, or every day at 23:30" },
+                icon("play", "sm"),
+                "Start · 23:30",
+              ),
+              seq("before"),
+            ),
+            h("div", { class: "group" }, loop),
+            h(
+              "div",
+              { class: "group" },
+              seq("after"),
+              h("span", { class: "pill" }, icon("bell", "sm"), "Run ends"),
+            ),
+          ),
+        );
+      }
+      function box(b, list, i) {
+        const kind = list === "each" ? "each" : "once";
+        const sel = ui.view.kind === "block" && ui.view.b === b ? " sel" : "";
+        const busy = ui.run && ui.run.busy === b ? " busy" : "";
+        let body;
+        if (list === "each") {
+          const c = counts(i);
+          const n = items.length;
+          const tint = c.done === n ? " tint-ok" : "";
+          body = [
+            h("div", { class: "hint", title: b.hint }, b.hint || b.cmd),
+            h(
+              "div",
+              { class: "bar" },
+              h("i", { class: "o", style: `width:${(100 * c.done) / n}%` }),
+              h("i", { class: "r", style: `width:${(100 * c.running) / n}%` }),
+              h("i", { class: "w", style: `width:${(100 * c.waiting) / n}%` }),
+            ),
+            h(
+              "div",
+              { class: "chips" },
+              c.running ? h("span", { class: "chip run" }, `${c.running} running`) : null,
+              c.waiting ? h("span", { class: "chip wait" }, `${c.waiting} waiting`) : null,
+              c.todo ? h("span", { class: "chip todo" }, `${c.todo} to do`) : null,
+              c.done ? h("span", { class: "chip ok" }, `${c.done} done`) : null,
+            ),
+            b.model
+              ? h(
+                  "label",
+                  { class: "setting" },
+                  "Model",
+                  h("select", {}, h("option", {}, "Claude"), h("option", {}, "Codex Sol (high)")),
+                )
+              : null,
+            h(
+              "label",
+              { class: "setting" },
+              "At a time",
+              h("input", { value: b.atATime ?? "", placeholder: "∞" }),
+            ),
+          ];
+          var cls = `box ${kind}${tint}${sel}${busy}`;
+        } else {
+          body = [
+            h("div", { class: "hint", title: b.hint }, b.hint || b.cmd),
+            h(
+              "div",
+              { class: "foot" },
+              b.gives ? h("span", { class: "tag" }, icon("inbox", "sm"), "gives new items") : null,
+              h("span", {}, b.last ?? "not run yet"),
+              h(
+                "button",
+                { class: "link", onclick: (e) => (e.stopPropagation(), show({ kind: "log", b })) },
+                "Log",
+              ),
+            ),
+            list === "after"
+              ? h(
+                  "div",
+                  { class: "foot" },
+                  h(
+                    "label",
+                    { class: "switch", onclick: (e) => e.stopPropagation() },
+                    h("input", { type: "checkbox", checked: b.auto }),
+                    h("span", { class: "track" }),
+                    "Auto",
+                  ),
+                  h("span", { class: "grow" }),
+                  h("button", { class: "small", onclick: (e) => e.stopPropagation() }, "Run"),
+                )
+              : null,
+          ];
+          var cls = `box ${kind}${b.last?.startsWith("done") || b.last?.includes("new") ? " tint-ok" : ""}${sel}${busy}`;
+        }
+        const el = h(
+          "div",
+          {
+            class: cls,
+            draggable: editable() ? "true" : false,
+            onclick: (e) => {
+              if (e.target.closest("button, input, select, label")) return;
+              show({ kind: "block", b });
+            },
+          },
+          h(
+            "div",
+            { class: "bh" },
+            h(
+              "span",
+              { class: "tile" },
+              list === "each" ? String(i + 1) : icon(b.gives ? "inbox" : list === "before" ? "play" : "flag"),
+            ),
+            h("b", { title: b.name }, b.name),
+            h("span", { class: "kind" }, list === "each" ? "each item" : "once"),
+          ),
+          body,
+          editable()
+            ? h(
+                "div",
+                { class: "tools" },
+                h(
+                  "button",
+                  { title: "Change", onclick: () => show({ kind: "block", b }) },
+                  icon("pencil", "sm"),
+                ),
+                h("button", { class: "del", title: "Delete", onclick: () => remove(b) }, icon("trash", "sm")),
+              )
+            : null,
+        );
+        el.addEventListener("dragstart", (e) => {
+          ui.drag = b;
+          e.dataTransfer.setData("text/plain", b.name);
+          document.body.classList.add("dragging");
+          document.body.classList.toggle("drag-gives", !!b.gives);
+          requestAnimationFrame(() => el.classList.add("ghost"));
+        });
+        el.addEventListener("dragend", () => {
+          ui.drag = null;
+          el.classList.remove("ghost");
+          document.body.classList.remove("dragging", "drag-gives");
+        });
+        return el;
+      }
+      function draftBox(list, i) {
+        const name = h("input", {
+          class: "f",
+          placeholder: list === "each" ? "Name: Translate" : "Name: Notify me",
+        });
+        const cmd = h("input", {
+          class: "f mono",
+          placeholder: list === "each" ? "node translate.ts {id}" : "notify-send done",
+        });
+        const gives = h("input", { type: "checkbox" });
+        const ok = () => {
+          if (!name.value.trim() || !cmd.value.trim()) return toast("A name and a command, then Enter");
+          const b = B({
+            name: name.value.trim(),
+            cmd: cmd.value.trim(),
+            gives: list === "before" && gives.checked,
+          });
+          wf[list].splice(i, 0, b);
+          ui.draft = null;
+          show({ kind: "block", b });
+          toast(`Added ${b.name} · saved to workflow.json`);
+        };
+        for (const f of [name, cmd])
+          f.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") ok();
+            if (e.key === "Escape") ((ui.draft = null), drawFlow());
+          });
+        return h(
+          "div",
+          { class: `box draft ${list === "each" ? "each" : "once"}` },
+          h(
+            "div",
+            { class: "where" },
+            icon(list === "each" ? "repeat" : "once", "sm"),
+            list === "each"
+              ? "New step · for each item"
+              : `New block · once, ${list === "before" ? "before" : "after"} the items`,
+          ),
+          name,
+          cmd,
+          list === "before"
+            ? h(
+                "label",
+                { class: "switch sw" },
+                gives,
+                h("span", { class: "track" }),
+                "Its output lines are new items",
+              )
+            : null,
+          h(
+            "div",
+            { class: "acts" },
+            h("button", { class: "primary small", onclick: ok }, "Add"),
+            h("button", { class: "small", onclick: () => ((ui.draft = null), drawFlow()) }, "Cancel"),
+          ),
+        );
+      }
+      function remove(b) {
+        const l = locate(b);
+        wf[l.list].splice(l.i, 1);
+        if (ui.view.b === b) ui.view = { kind: "list" };
+        draw();
+        toast(`Deleted ${b.name}`, { label: "Undo", fn: () => (wf[l.list].splice(l.i, 0, b), draw()) });
+      }
+      function moveTo(b, list, i) {
+        if (!b || (b.gives && list !== "before")) return;
+        const from = locate(b);
+        wf[from.list].splice(from.i, 1);
+        if (from.list === list && from.i < i) i--;
+        wf[list].splice(i, 0, b);
+        if ((from.list === "each") !== (list === "each"))
+          toast(
+            list === "each"
+              ? `${b.name} now runs for each item`
+              : `${b.name} now runs once, ${list === "before" ? "before" : "after"} the items`,
+          );
+        draw();
+      }
+
+      // ---- the bottom pane: the list, or what was clicked in its place ----
+      function show(view) {
+        ui.view = view;
+        draw();
+        $("#bottom").scrollTop = 0;
+      }
+      function drawBottom() {
+        const v = ui.view;
+        if (v.kind === "list") {
+          const shown = items.filter(
+            (it) =>
+              ui.filter === "all" || (ui.filter === "unfinished" ? it.st !== "done" : it.st === ui.filter),
+          );
+          put(
+            $("#bottom"),
+            h(
+              "div",
+              { class: "list-head" },
+              ["all", "unfinished", "waiting", "running"].map((f) =>
+                h(
+                  "button",
+                  {
+                    class: `filter${ui.filter === f ? " on" : ""}`,
+                    onclick: () => ((ui.filter = f), drawBottom()),
+                  },
+                  f[0].toUpperCase() + f.slice(1),
+                ),
+              ),
+              h(
+                "span",
+                { class: "muted", style: "font-size:12.5px;margin-left:6px" },
+                `${shown.length} episodes`,
+              ),
+              h("input", { placeholder: "Search" }),
+            ),
+            shown.map((it) =>
+              h(
+                "div",
+                { class: "row", onclick: () => show({ kind: "item", it }) },
+                h("input", { type: "checkbox", onclick: (e) => e.stopPropagation() }),
+                h(
+                  "span",
+                  { class: "dots" },
+                  wf.each.map((_, s) =>
+                    h("span", {
+                      class: `dot ${it.at > s ? "done" : it.at === s ? (it.st === "done" ? "todo" : it.st === "queued" ? "todo" : it.st) : "todo"}`,
+                    }),
+                  ),
+                ),
+                h(
+                  "div",
+                  { class: "t" },
+                  h("div", { dir: "rtl" }, it.title),
+                  h("div", { class: "id" }, it.id),
+                ),
+                h(
+                  "span",
+                  {},
+                  h(
+                    "span",
+                    { class: `st ${it.st === "queued" ? "todo" : it.st}` },
+                    it.st === "queued" ? "to do" : it.st,
+                  ),
+                  " ",
+                  h(
+                    "span",
+                    { class: "muted", style: "font-size:12.5px" },
+                    it.st === "done" ? it.note : `${wf.each[it.at]?.name ?? ""} · ${it.note}`,
+                  ),
+                ),
+                h("span", { class: "when" }, it.when),
+              ),
+            ),
+          );
+          return;
+        }
+        const back = h(
+          "button",
+          { class: "link", onclick: () => show({ kind: "list" }) },
+          icon("back", "sm"),
+          "Back to the list",
+        );
+        if (v.kind === "item") {
+          const it = v.it;
+          put(
+            $("#bottom"),
+            h(
+              "div",
+              { class: "detail-head" },
+              back,
+              h("h2", { dir: "rtl" }, it.title),
+              h("span", { class: "muted mono" }, it.id),
+            ),
+            h(
+              "div",
+              { class: "detail" },
+              wf.each.map((s, i) =>
+                h(
+                  "div",
+                  { class: "trail-step" },
+                  h("b", {}, s.name),
+                  h(
+                    "span",
+                    { class: `st ${it.at > i ? "done" : it.at === i && it.st !== "done" ? it.st : "todo"}` },
+                    it.at > i ? "done" : it.at === i && it.st !== "done" ? it.st : "to do",
+                  ),
+                  h(
+                    "span",
+                    { class: "muted", style: "font-size:12.5px" },
+                    it.at > i ? "29 h ago · 41 s" : it.at === i ? it.note : "",
+                  ),
+                  h("span", { class: "grow" }),
+                  h("button", { class: "small" }, "Run from here"),
+                  h("button", { class: "small" }, "Only this step"),
+                  it.at > i ? h("button", { class: "link" }, "Log") : null,
+                ),
+              ),
+            ),
+          );
+          return;
+        }
+        const b = v.b;
+        const l = locate(b);
+        if (!l) return show({ kind: "list" });
+        if (v.kind === "log" || !ui.edit) {
+          put(
+            $("#bottom"),
+            h(
+              "div",
+              { class: "detail-head" },
+              back,
+              h("h2", {}, `${b.name}`),
+              h(
+                "span",
+                { class: "muted" },
+                l.list === "each" ? `step ${l.i + 1}, for each episode` : "once per run",
+              ),
+              h("span", { class: "grow" }),
+              ui.edit
+                ? null
+                : h("span", { class: "muted", style: "font-size:12.5px" }, "Edit (top right) to change it"),
+            ),
+            h(
+              "div",
+              { class: "detail" },
+              h("p", { class: "muted", style: "margin:6px 0" }, b.hint),
+              h(
+                "div",
+                { class: "term" },
+                h("span", { class: "p" }, "$ "),
+                b.cmd.replace("{id}", items[1].id),
+                "\n",
+                h("span", { class: "d" }, "…\n"),
+                l.list === "before"
+                  ? "30 lives looked at · 1 new\nT8u7Mc12GLk\tفاسألوا أهل الذكر 2026 11 30\n"
+                  : "done\n",
+                h("span", { class: "g" }, "exit 0 · 12 s"),
+              ),
+            ),
+          );
+          return;
+        }
+        const kind = l.list === "each" ? "each" : "once";
+        const set = (k) => (e) => ((b[k] = e.target.value), drawFlow(), toast("Saved to workflow.json"));
+        put(
+          $("#bottom"),
+          h(
+            "div",
+            { class: "detail-head" },
+            back,
+            h("h2", {}, `Change ${b.name}`),
+            h(
+              "span",
+              { class: "muted" },
+              l.list === "each"
+                ? `step ${l.i + 1} of ${wf.each.length}, for each episode`
+                : `once per run, ${l.list === "before" ? "before" : "after"} the episodes`,
+            ),
+            h("span", { class: "grow" }),
+            h("button", { class: "danger small", onclick: () => remove(b) }, icon("trash", "sm"), "Delete"),
+          ),
+          h(
+            "div",
+            { class: "detail" },
+            h(
+              "div",
+              { class: "ed" },
+              h(
+                "div",
+                {},
+                h("label", { class: "l" }, "Name"),
+                h("input", { value: b.name, onchange: set("name") }),
+              ),
+              h(
+                "div",
+                {},
+                h("label", { class: "l" }, "Runs"),
+                h(
+                  "div",
+                  { class: "seg wide" },
+                  h(
+                    "button",
+                    {
+                      class: kind === "each" ? "on" : "",
+                      disabled: !!b.gives,
+                      onclick: () => moveTo(b, "each", l.list === "before" ? 0 : wf.each.length),
+                    },
+                    icon("repeat", "sm"),
+                    "For each item",
+                  ),
+                  h(
+                    "button",
+                    {
+                      class: kind === "once" ? "on" : "",
+                      onclick: () =>
+                        kind === "each" &&
+                        moveTo(b, l.i === 0 ? "before" : "after", l.i === 0 ? wf.before.length : 0),
+                    },
+                    icon("once", "sm"),
+                    "Once per run",
+                  ),
+                ),
+              ),
+              h(
+                "div",
+                { class: "full" },
+                h("label", { class: "l" }, "Command"),
+                h("textarea", { rows: 2, onchange: set("cmd") }, b.cmd),
+                h(
+                  "div",
+                  { class: "help" },
+                  kind === "each" ? "{id} is the episode." : "Runs in the project folder.",
+                ),
+              ),
+              kind === "each"
+                ? [
+                    h(
+                      "div",
+                      {},
+                      h("label", { class: "l" }, "Done when this file exists"),
+                      h("input", { class: "mono", value: b.done ?? "", onchange: set("done") }),
+                    ),
+                    h(
+                      "div",
+                      {},
+                      h("label", { class: "l" }, "If it fails, retry from"),
+                      h(
+                        "select",
+                        {},
+                        h("option", {}, "This step"),
+                        wf.each
+                          .slice(0, l.i)
+                          .map((s) => h("option", { selected: b.retryFrom === s.name }, s.name)),
+                      ),
+                    ),
+                  ]
+                : l.list === "before"
+                  ? h(
+                      "div",
+                      { class: "full" },
+                      h(
+                        "label",
+                        { class: "switch" },
+                        h("input", { type: "checkbox", checked: !!b.gives }),
+                        h("span", { class: "track" }),
+                        "Its output lines are new items",
+                      ),
+                    )
+                  : null,
+              h(
+                "div",
+                { class: "full" },
+                h("label", { class: "l" }, "Try it"),
+                kind === "each"
+                  ? h(
+                      "span",
+                      {},
+                      "Run only this step on ",
+                      h(
+                        "select",
+                        {},
+                        items.slice(0, 5).map((it) => h("option", {}, it.id)),
+                      ),
+                      " ",
+                      h("button", { class: "small primary" }, icon("play", "sm"), "Run"),
+                    )
+                  : h("button", { class: "small primary" }, icon("play", "sm"), "Run it once"),
+              ),
+            ),
+          ),
+        );
+      }
+
+      // ---- the divider: the flow's height, dragged (kept), or its own height on a double-click ----
+      const KEY = "workflow.flowHeight";
+      function setFlowH(px) {
+        const max = $(".panes").clientHeight - 140;
+        const v = Math.max(110, Math.min(max, Math.round(px)));
+        document.documentElement.style.setProperty("--flow-h", `${v}px`);
+        try {
+          localStorage.setItem(KEY, String(v));
+        } catch {}
+      }
+      let saved = 0;
+      try {
+        saved = Number(localStorage.getItem(KEY)) || 0;
+      } catch {}
+      $("#divider").addEventListener("pointerdown", (e) => {
+        const d = $("#divider");
+        d.setPointerCapture(e.pointerId);
+        d.classList.add("drag");
+        const y0 = e.clientY;
+        const h0 = $("#flowpane").offsetHeight;
+        const move = (ev) => setFlowH(h0 + ev.clientY - y0);
+        const up = () => {
+          d.classList.remove("drag");
+          d.removeEventListener("pointermove", move);
+          d.removeEventListener("pointerup", up);
+        };
+        d.addEventListener("pointermove", move);
+        d.addEventListener("pointerup", up);
+      });
+      $("#divider").addEventListener("dblclick", () => setFlowH($(".flow").offsetHeight + 2));
+
+      // ---- a pretend run: the waiting episode goes through, then the blocks at the end ----
+      function start() {
+        if (ui.run) {
+          clearInterval(ui.run.timer);
+          ui.run = null;
+          return draw();
+        }
+        const it = items[0];
+        it.at = 0;
+        it.st = "running";
+        it.note = "fetching";
+        const order = [...wf.before, ...wf.each, ...wf.after];
+        let k = 0;
+        ui.run = {
+          busy: order[0],
+          text: `${order[0].name}`,
+          timer: setInterval(() => {
+            k++;
+            const b = order[k];
+            if (!b) {
+              clearInterval(ui.run.timer);
+              ui.run = null;
+              it.st = "done";
+              it.note = "26 Q&As saved";
+              it.when = "just now";
+              toast("Run finished: 1 episode done, then Commit, Build and Publish");
+              return draw();
+            }
+            const l = locate(b);
+            if (l.list === "each") {
+              it.at = l.i;
+              it.st = "running";
+            } else if (l.list === "after") {
+              it.at = wf.each.length;
+              it.st = "done";
+              b.last = "done · just now";
+            }
+            ui.run.busy = b;
+            ui.run.text = l.list === "each" ? `${it.id} at ${b.name}` : b.name;
+            draw();
+          }, 900),
+        };
+        draw();
+      }
+
+      function draw() {
+        drawHead();
+        drawFlow();
+        drawBottom();
+      }
+      draw();
+      // the height last chosen, else the flow's own (at most two thirds of the room)
+      const fit = Math.min($(".flow").offsetHeight + 2, $(".panes").clientHeight * 0.66);
+      document.documentElement.style.setProperty("--flow-h", `${Math.round(saved || fit)}px`);
+    </script>
+  </body>
+</html>

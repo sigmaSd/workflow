@@ -8,7 +8,7 @@
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { closeSync, openSync, readFileSync } from "node:fs";
-import { type Config, fill, ID_RE } from "./config.ts";
+import { type BeforeStep, type Config, fill, ID_RE } from "./config.ts";
 import {
   appendEvent,
   endRunLog,
@@ -36,8 +36,8 @@ import { chainOf, computeState, nextStepIndex } from "./state.ts";
 
 export type RunRequest = {
   /**
-   * "start": the workflow from the beginning, as the evening timer runs it: its source (find) for new items,
-   * then those and every unfinished one (except those waiting with a retry time still ahead). Neither
+   * "start": the workflow from the beginning, as the evening timer runs it: the blocks before the items in
+   * order (the sources among them find new items), then those and every unfinished one (except those waiting with a retry time still ahead). Neither
    * "start", "failed" nor "unfinished" takes items set aside (aside.ts); a list of ids runs them anyway.
    */
   items: string[] | "start" | "failed" | "unfinished";
@@ -50,6 +50,11 @@ export type RunRequest = {
    * ones after it if their Auto is on (Run on an end box). `items` is then ignored.
    */
   afterFrom?: string | null;
+  /**
+   * Only this block before the items (Run on its box, or trying it while editing): what a source finds is
+   * recorded (its "N new"), not run. `items` is then ignored.
+   */
+  onlyBefore?: string | null;
   /** Who started it: the window, a terminal, or the project's schedule (src/schedule.ts: `--by timer`). */
   by: "window" | "terminal" | "timer";
 };
@@ -237,12 +242,30 @@ async function go(
     return;
   }
 
-  // set aside: left out of every run that doesn't name them (the source may well keep finding them)
+  if (req.onlyBefore) {
+    const block = config.before.find((b) => b.id === req.onlyBefore);
+    appendEvent(dir, runId, { t: Date.now(), step: PLAN, event: "done", plan: [] });
+    if (block) await runBefore(ctx, block);
+    return;
+  }
+
+  // set aside: left out of every run that doesn't name them (the sources may well keep finding them)
   const pursued = (id: string) => byId.get(id)?.status !== "aside";
+  // the blocks before the items, in order, for Start: a failure skips the ones after it (a tool that didn't
+  // update, a pull that didn't come through), and the run goes on with the items it has
+  let beforeFailed = false;
   if (req.items === "start") {
-    const found = (config.find ? await find(ctx) : []).filter(
-      (id) => pursued(id) && byId.get(id)?.status !== "done",
-    );
+    const all: string[] = [];
+    for (const b of config.before) {
+      if (beforeFailed || ctx.stopped()) {
+        appendEvent(dir, runId, { t: Date.now(), step: b.id, event: "skipped" });
+        continue;
+      }
+      const r = await runBefore(ctx, b);
+      if (r.outcome === "done") all.push(...r.found);
+      else beforeFailed = true;
+    }
+    const found = [...new Set(all)].filter((id) => pursued(id) && byId.get(id)?.status !== "done");
     fresh = found.filter((id) => !byId.has(id));
     const now = Date.now();
     const unfinished = [...byId.values()]
@@ -311,6 +334,8 @@ async function go(
   let from: number;
   if (ctx.stopped()) from = config.after.length;
   else if (anyFinished) from = 0;
+  // no steps for each item: Start is the blocks before, then the ones at the end (unless one before failed)
+  else if (!steps.length && req.items === "start" && !beforeFailed) from = 0;
   else {
     // nothing new finished, but Start also finishes what was cut short: an Auto end step whose last attempt
     // failed or was stopped (a build interrupted), and the Auto ones after it; and an end step asked for
@@ -415,21 +440,29 @@ export class Gate {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Runs the project's find command; its output lines "id" or "id<TAB>title" are the new items, recorded on its
- * "done" event (with what it reported, like any step: its note, its files).
+ * Runs a block before the items. A source's output lines "id" or "id<TAB>title" are the new items, recorded on
+ * its "done" event (with what it reported, like any step: its note, its files).
  */
-async function find(ctx: Ctx): Promise<string[]> {
+async function runBefore(ctx: Ctx, block: BeforeStep): Promise<{ outcome: Outcome; found: string[] }> {
   const { dir } = ctx.config;
   const found: { id: string; title: string }[] = [];
-  const outcome = await exec(ctx, ctx.config.find!.run, undefined, "find", () => {
-    for (const line of readFileSync(logFile(dir, ctx.runId, undefined, "find"), "utf8").split("\n")) {
-      const [id, ...rest] = line.trim().split("\t");
-      if (id && ID_RE.test(id) && !found.some((f) => f.id === id))
-        found.push({ id, title: rest.join(" ").trim() });
-    }
-    return { found };
-  });
-  return outcome === "done" ? found.map((f) => f.id) : [];
+  const outcome = await exec(
+    ctx,
+    block.run,
+    undefined,
+    block.id,
+    block.newItems
+      ? () => {
+          for (const line of readFileSync(logFile(dir, ctx.runId, undefined, block.id), "utf8").split("\n")) {
+            const [id, ...rest] = line.trim().split("\t");
+            if (id && ID_RE.test(id) && !found.some((f) => f.id === id))
+              found.push({ id, title: rest.join(" ").trim() });
+          }
+          return { found };
+        }
+      : undefined,
+  );
+  return { outcome, found: outcome === "done" ? found.map((f) => f.id) : [] };
 }
 
 /**

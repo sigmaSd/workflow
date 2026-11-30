@@ -23,5 +23,8 @@
   },
   "packageManager": "pnpm@12.23.0",
   "desktopName": "workflow.desktop",
-  "productName": "Workflow"
+  "productName": "Workflow",
+  "dependencies": {
+    "jsonc-parser": "^3.3.1"
+  }
 }

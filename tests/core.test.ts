@@ -307,7 +307,7 @@ test("run: start takes the source's new items and the unfinished ones, but not t
     ],
   });
   const config = loadConfig(dir);
-  expect(config.find?.label).toBe("New things");
+  expect(config.before[0]).toMatchObject({ id: "find", label: "New things", newItems: true });
   await finish(startRun(config, { items: ["old", "later"], by: "terminal" }));
   expect(
     computeState(config)
@@ -467,7 +467,7 @@ test("aside: set-aside items leave the counts and Start, an explicit list still 
   expect(bad.steps.b.status).toBe("failed"); // its steps still say what happened
   expect(state.counts.b).toMatchObject({ failed: 0, done: 1 }); // its red left the box
   expect(state.counts.a.done).toBe(1);
-  expect(state.find.found).not.toContain("bad"); // found again by the source, but not "new"
+  expect(state.found).not.toContain("bad"); // found again by the source, but not "new"
 
   // Start, "failed" and "unfinished" leave it alone, although the source prints it again
   for (const items of ["start", "failed", "unfinished"] as const) {
@@ -529,14 +529,13 @@ test("find: its note and the ids it found reach the state", async () => {
     steps: [{ id: "make", run: "mkdir -p out && touch out/{id}.txt", done: "out/{id}.txt" }],
   });
   const config = loadConfig(dir);
-  expect(computeState(config).find).toMatchObject({ status: "todo", found: [] });
+  expect(computeState(config)).toMatchObject({ before: { find: { status: "todo" } }, found: [] });
   await finish(startRun(config, { items: "start", by: "terminal" }));
   const done = readRuns(dir)[0].events.find((e) => e.step === "find" && e.event === "done");
   expect(done).toMatchObject({ note: "2 new lives", found: [{ id: "n1" }, { id: "n2" }] });
   expect(done?.ms).toBeGreaterThanOrEqual(0);
-  expect(computeState(config).find).toMatchObject({
-    status: "done",
-    note: "2 new lives",
+  expect(computeState(config)).toMatchObject({
+    before: { find: { status: "done", note: "2 new lives" } },
     found: ["n1", "n2"],
   });
 });
@@ -565,7 +564,7 @@ test("config: a step's script is the one workflow.json names, or the file its co
   }
   mkdirSync(join(dir, "build"));
   const c = loadConfig(dir);
-  expect(c.find?.script).toBe("pipeline/find.ts");
+  expect(c.before[0].script).toBe("pipeline/find.ts");
   expect(c.steps.map((s) => s.script)).toEqual([
     "pipeline/fetch.ts",
     "scripts/extract.sh",

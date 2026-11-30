@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, normalize, sep } from "node:path";
+import { type ParseError, parse as parseJsonc, printParseErrorCode } from "jsonc-parser";
 import { insideProject } from "./events.ts";
 
 /** One file a step writes, shown in the item's trail. */
@@ -29,6 +30,21 @@ export type Step = {
    */
   retryFrom: string | null;
   /** The file to open from its box ("Script"): workflow.json's `script`, else found in `run` (scriptIn). */
+  script: string | null;
+};
+
+/**
+ * A command run once per run, before the items (update a tool, pull, look for new items). One that gives new
+ * items (`newItems`) is a source: each line it prints, "id" or "id<TAB>title", is an item. `"find"` in a
+ * workflow.json written before 1 Dec 2026 is one of these, first, with the id "find".
+ */
+export type BeforeStep = {
+  id: string;
+  label: string;
+  hint: string;
+  about: string;
+  run: string;
+  newItems: boolean;
   script: string | null;
 };
 
@@ -95,10 +111,13 @@ export type Config = {
   dir: string;
   name: string;
   item: { noun: [string, string]; title: { file: string; field: string }[] };
-  /** Path templates where existing items are found ({id} = one path segment). */
+  /**
+   * Path templates where existing items are found ({id} = one path segment): workflow.json's `items`, or
+   * without it the steps' done files that name the item.
+   */
   items: string[];
-  /** The workflow's source: a command printing new item ids, shown as the first box under its own label. */
-  find: { run: string; label: string; hint: string; about: string; script: string | null } | null;
+  /** The blocks run once before the items, in order; those with newItems find the items. */
+  before: BeforeStep[];
   steps: Step[];
   after: AfterStep[];
   settings: Setting[];
@@ -107,6 +126,8 @@ export type Config = {
    * hint or a description doesn't ask again, while any changed command does.
    */
   hash: string;
+  /** SHA-1 of workflow.json's text: an edit from the window applies to the file it was made from (edit.ts). */
+  version: string;
 };
 
 export const CONFIG_FILE = "workflow.json";
@@ -133,25 +154,41 @@ export function loadConfig(dir: string): Config {
   const file = join(dir, CONFIG_FILE);
   if (!existsSync(file)) throw new ConfigError(file, [`no ${CONFIG_FILE} in this folder`]);
   const text = readFileSync(file, "utf8");
-  let raw: unknown;
-  try {
-    raw = JSON.parse(stripComments(text));
-  } catch (err) {
-    throw new ConfigError(file, [`not valid JSON: ${(err as Error).message}`]);
-  }
   const problems: string[] = [];
-  const config = parse(raw, problems);
+  const config = parse(readJsonc(text, problems), problems);
   if (problems.length || !config) throw new ConfigError(file, problems);
   // each step's script, as a file that exists now (a declared one that doesn't: none, rather than a dead link)
-  for (const s of [config.find, ...config.steps, ...config.after])
-    if (s) s.script = s.script !== null ? existingFile(dir, s.script) : scriptIn(dir, s.run);
+  for (const s of [...config.before, ...config.steps, ...config.after])
+    s.script = s.script !== null ? existingFile(dir, s.script) : scriptIn(dir, s.run);
   return {
     ...config,
     dir,
     hash: createHash("sha256")
       .update(JSON.stringify(commandsOf(config)))
       .digest("hex"),
+    version: createHash("sha1").update(text).digest("hex"),
   };
+}
+
+/** What would be wrong with this text as a workflow.json (empty: nothing). For edits before they are saved. */
+export function problemsOf(text: string): string[] {
+  const problems: string[] = [];
+  parse(readJsonc(text, problems), problems);
+  return problems;
+}
+
+/**
+ * JSON with comments (// and /* *\/) and trailing commas, as people write it by hand: the edits from the
+ * window keep them (edit.ts). Syntax errors are listed with their line.
+ */
+export function readJsonc(text: string, problems: string[]): unknown {
+  const errors: ParseError[] = [];
+  const raw: unknown = parseJsonc(text, errors, { allowTrailingComma: true, disallowComments: false });
+  for (const e of errors.slice(0, 5)) {
+    const line = text.slice(0, e.offset).split("\n").length;
+    problems.push(`not valid JSON: ${printParseErrorCode(e.error)} at line ${line}`);
+  }
+  return raw;
 }
 
 /** One thing that can run: a command, or the environment a setting's choice gives every command. */
@@ -161,9 +198,11 @@ export type Command = { key: string; label: string; run: string };
  * Everything in a workflow.json that decides what runs, in a stable order: what the user trusts (and what a
  * new trust prompt compares, to show only what changed).
  */
-export function commandsOf(config: Pick<Config, "find" | "steps" | "after" | "settings">): Command[] {
+export function commandsOf(config: Pick<Config, "before" | "steps" | "after" | "settings">): Command[] {
   const list: Command[] = [];
-  if (config.find) list.push({ key: "find", label: "find", run: config.find.run });
+  // the source of a workflow.json from before 1 Dec 2026 keeps its key: trusting it again isn't needed
+  for (const s of config.before)
+    list.push({ key: s.id === "find" && s.newItems ? "find" : `before:${s.id}`, label: s.id, run: s.run });
   for (const s of config.steps) list.push({ key: `step:${s.id}`, label: s.id, run: s.run });
   for (const s of config.after) list.push({ key: `after:${s.id}`, label: s.id, run: s.run });
   for (const s of config.settings)
@@ -202,18 +241,13 @@ export function listIds(dir: string, template: string): string[] {
   return ids;
 }
 
-// JSON with // comments (only at the start of a line or after whitespace, so "https://…" in strings survives)
-function stripComments(text: string): string {
-  return text.replace(/(^|\s)\/\/[^\n]*/g, "$1");
-}
-
 type Raw = Record<string, unknown>;
 const isObj = (v: unknown): v is Raw => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
 
-function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> | null {
+function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash" | "version"> | null {
   if (!isObj(raw)) {
-    problems.push("the file must hold one JSON object");
+    if (!problems.length) problems.push("the file must hold one JSON object");
     return null;
   }
   const name = str(raw.name) ? raw.name : (problems.push(`"name" is required`), "");
@@ -233,27 +267,15 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
     } else problems.push(`"item.title" needs "file" and "field" (or a list of them)`);
   }
 
+  // without "items": where the steps' done files are (a workflow made in the window has none at first)
   const items: string[] = [];
-  if (!Array.isArray(raw.items) || !raw.items.length)
+  if (raw.items !== undefined && (!Array.isArray(raw.items) || !raw.items.length))
     problems.push(`"items" needs at least one path with {id}`);
   else
-    for (const [i, p] of raw.items.entries()) {
+    for (const [i, p] of ((raw.items as unknown[]) ?? []).entries()) {
       if (!str(p) || !p.includes("{id}")) problems.push(`items[${i}] must be a path containing {id}`);
       else if (checkPath(p, `items[${i}]`, problems)) items.push(p);
     }
-
-  let find: Config["find"] = null;
-  if (raw.find !== undefined) {
-    if (isObj(raw.find) && str(raw.find.run))
-      find = {
-        run: raw.find.run,
-        label: str(raw.find.label) ? raw.find.label : "Find",
-        hint: str(raw.find.hint) ? raw.find.hint : "",
-        about: str(raw.find.about) ? raw.find.about : "",
-        script: scriptField(raw.find.script, "find.script", problems),
-      };
-    else problems.push(`"find" needs "run"`);
-  }
 
   const ids = new Set<string>();
   const checkId = (id: unknown, where: string): id is string => {
@@ -266,10 +288,44 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
     return true;
   };
 
-  const steps: Step[] = [];
-  if (!Array.isArray(raw.steps) || !raw.steps.length) problems.push(`"steps" needs at least one step`);
+  const before: BeforeStep[] = [];
+  const onceBlock = (s: Raw, where: string, newItems: boolean): BeforeStep => {
+    if (!str(s.run)) problems.push(`${where}: "run" is required`);
+    return {
+      id: String(s.id),
+      label: str(s.label) ? s.label : String(s.id),
+      hint: str(s.hint) ? s.hint : "",
+      about: str(s.about) ? s.about : "",
+      run: String(s.run ?? ""),
+      newItems,
+      script: scriptField(s.script, `${where}.script`, problems),
+    };
+  };
+  // the older spelling: one source, before everything else
+  if (raw.find !== undefined) {
+    if (isObj(raw.find) && str(raw.find.run)) {
+      checkId("find", "find");
+      before.push(onceBlock({ label: "Find", ...raw.find, id: "find" }, "find", true));
+    } else problems.push(`"find" needs "run"`);
+  }
+  if (raw.before !== undefined && !Array.isArray(raw.before)) problems.push(`"before" must be a list`);
   else
-    for (const [i, s] of raw.steps.entries()) {
+    for (const [i, s] of ((raw.before as unknown[]) ?? []).entries()) {
+      const where = `before[${i}]`;
+      if (!isObj(s)) {
+        problems.push(`${where} must be an object`);
+        continue;
+      }
+      if (!checkId(s.id, where)) continue;
+      if (s.newItems !== undefined && typeof s.newItems !== "boolean")
+        problems.push(`${where}: "newItems" must be true or false`);
+      before.push(onceBlock(s, where, s.newItems === true));
+    }
+
+  const steps: Step[] = [];
+  if (raw.steps !== undefined && !Array.isArray(raw.steps)) problems.push(`"steps" must be a list`);
+  else
+    for (const [i, s] of ((raw.steps as unknown[]) ?? []).entries()) {
       const where = `steps[${i}]`;
       if (!isObj(s)) {
         problems.push(`${where} must be an object`);
@@ -359,7 +415,10 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
       });
     }
 
-  const stepIds = new Set(steps.map((s) => s.id).concat(after.map((s) => s.id)));
+  if (raw.items === undefined)
+    for (const s of steps) if (s.done?.includes("{id}") && !items.includes(s.done)) items.push(s.done);
+
+  const stepIds = new Set([...before, ...steps, ...after].map((s) => s.id));
   const settings: Setting[] = [];
   const settingIds = new Set<string>();
   if (raw.settings !== undefined && !Array.isArray(raw.settings)) problems.push(`"settings" must be a list`);
@@ -410,7 +469,7 @@ function parse(raw: unknown, problems: string[]): Omit<Config, "dir" | "hash"> |
       } else problems.push(`${where} needs "choices", or "env" (an UPPER_CASE variable name) and "type"`);
     }
 
-  return { name, item: { noun, title }, items, find, steps, after, settings };
+  return { name, item: { noun, title }, items, before, steps, after, settings };
 }
 
 /** `"script": "pipeline/fetch.ts"` on a step: a path inside the project, or absent. */

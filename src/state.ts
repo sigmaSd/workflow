@@ -68,8 +68,6 @@ export type Counts = Record<StepStatus, number>;
 
 export type AfterState = StepState;
 
-/** The source's last run, and the ids it found then (minus those set aside since): "N new" on its box. */
-export type FindState = StepState & { found: string[] };
 
 /** An end step in a run's chain: still to come ("next"), running, or how it ended in this run. */
 export type ChainStep = { step: string; status: "next" | "running" | "done" | "failed" | "waiting" };
@@ -115,7 +113,13 @@ export type State = {
   items: ItemState[];
   counts: Record<string, Counts>;
   after: Record<string, AfterState>;
-  find: FindState;
+  /** The blocks run once before the items: each one's last attempt. */
+  before: Record<string, AfterState>;
+  /**
+   * The ids the sources (the blocks before that give new items) printed the last time each ran, minus those
+   * set aside since: "N new" on their boxes, and the list's "new" filter.
+   */
+  found: string[];
   /** The runs going now: none, one, or an items run and an end run (in that order). */
   runs: CurrentRun[];
 };
@@ -180,14 +184,15 @@ export function computeState(config: Config): State {
 
   const after: State["after"] = {};
   for (const a of config.after) after[a.id] = attemptOnly(last.get(`\u0000${a.id}`), live);
+  const before: State["before"] = {};
+  for (const b of config.before) before[b.id] = attemptOnly(last.get(`\u0000${b.id}`), live);
+  const sources = config.before.filter((b) => b.newItems).map((b) => b.id);
   return {
     items,
     counts,
     after,
-    find: {
-      ...attemptOnly(last.get("\u0000find"), live),
-      found: (lastFound(runs) ?? []).filter((id) => !aside[id]),
-    },
+    before,
+    found: [...new Set(sources.flatMap((id) => lastFound(runs, id) ?? []))].filter((id) => !aside[id]),
     runs: currentRuns(config, new Map(items.map((i) => [i.id, i])), runs, locks),
   };
 }
@@ -261,11 +266,11 @@ function lastAttempts(runs: Run[]): Map<string, Attempt> {
   return map;
 }
 
-/** The ids the source printed the last time it finished (null: it never did). */
-function lastFound(runs: Run[]): string[] | null {
+/** The ids a source printed the last time it finished (null: it never did). */
+function lastFound(runs: Run[], step: string): string[] | null {
   for (const run of runs)
     for (const e of [...run.events].reverse())
-      if (e.step === "find" && e.found) return e.found.map((f) => f.id);
+      if (e.step === step && !e.item && e.found) return e.found.map((f) => f.id);
   return null;
 }
 
@@ -294,7 +299,8 @@ function currentRuns(config: Config, byId: Map<string, ItemState>, runs: Run[], 
       continue;
     }
     const other = going.find((o) => o.runId === holder.runId);
-    const step = other?.running.find((x) => !x.item && x.step !== "find")?.step ?? null;
+    const step =
+      other?.running.find((x) => !x.item && config.after.some((a) => a.id === x.step))?.step ?? null;
     r.waitingFor = { runId: holder.runId, step };
   }
   return going;

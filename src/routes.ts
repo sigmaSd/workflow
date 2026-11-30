@@ -13,10 +13,11 @@ import {
   openSync,
   readFileSync,
   readSync,
+  renameSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { ASIDE_REASON_MAX, bringBack, readAside, setAside } from "./aside.ts";
 import {
   type Command,
@@ -34,6 +35,7 @@ import { cleanValue, effective } from "./settings.ts";
 import { computeState } from "./state.ts";
 import { insideProject } from "./events.ts";
 import { describe, summarize } from "./notify.ts";
+import { applyEdit, EditError, type EditOp, LISTS, newWorkflow } from "./edit.ts";
 import { cleanWhen, DEFAULT_WHEN, ScheduleError, type ScheduleState, type Scheduler } from "./schedule.ts";
 
 export type RoutesOptions = {
@@ -112,6 +114,9 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
     try {
       config = loadConfig(dir);
     } catch (err) {
+      // a folder without a workflow.json: the window offers to make one there
+      if (!existsSync(join(dir, CONFIG_FILE)) && isDir(dir))
+        return json({ error: "workflow.json has problems", problems: [`no ${CONFIG_FILE} in this folder`], missing: true, dir }, 422);
       return configError(err);
     }
     const s = load();
@@ -157,6 +162,22 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
       case "POST /api/projects/pick": {
         const dir = await opts.pickFolder();
         return dir ? opened(dir) : json({ cancelled: true });
+      }
+      case "POST /api/projects/create": {
+        // a workflow.json in a folder the user picked that has none: a name, no blocks (made in the window)
+        const dir = str(body.dir) ? resolve(body.dir as string) : null;
+        if (!dir || !isDir(dir)) return json({ error: "no such folder" }, 400);
+        const file = join(dir, CONFIG_FILE);
+        if (existsSync(file)) return json({ error: "this folder already has a workflow.json" }, 409);
+        const name = basename(dir).toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[^a-z]+/, "") || "workflow";
+        writeFileSync(file, newWorkflow(name));
+        const res = opened(dir);
+        // nothing in it can run yet: trusted as it is, so the first blocks don't ask (edits keep the trust)
+        const config = loadConfig(dir);
+        const s = load();
+        s.trusted[dir] = { hash: config.hash, commands: commandsOf(config) };
+        save(s);
+        return res;
       }
       case "POST /api/projects/trust": {
         const p = project(str(body.dir));
@@ -223,7 +244,7 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         const run = q("run") ?? "";
         const id = q("id");
         const step = q("step") ?? "";
-        const known = step === "find" || [...p.config.steps, ...p.config.after].some((s) => s.id === step);
+        const known = [...p.config.before, ...p.config.steps, ...p.config.after].some((s) => s.id === step);
         if (!/^[\w-]+$/.test(run) || !known || (id !== null && !ID_RE.test(id)))
           return json({ error: "unknown log" }, 404);
         const file = logFile(p.config.dir, run, id ?? undefined, step);
@@ -236,6 +257,13 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         const p = project(str(body.dir));
         if (p instanceof Response) return p;
         if (!p.trusted) return json({ error: "trust this project's workflow.json first" }, 403);
+        // Run on a box before the items: that block alone
+        const onlyBefore = str(body.onlyBefore);
+        if (onlyBefore) {
+          if (!p.config.before.some((b) => b.id === onlyBefore)) return json({ error: "bad run request" }, 400);
+          const h = startRun(p.config, { items: [], onlyBefore, by: "window" });
+          return "busy" in h ? json({ busy: h.busy }, 409) : json({ runId: h.runId });
+        }
         // Run on an end box: only the steps at the end, from that one
         const afterFrom = str(body.afterFrom);
         if (afterFrom) {
@@ -343,6 +371,39 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
           return json({ error: (err as Error).message }, 500);
         }
       }
+      case "POST /api/edit": {
+        // a change to the blocks made in the window (src/edit.ts), to the workflow.json it was made from
+        const p = project(str(body.dir));
+        if (p instanceof Response) return p;
+        const { dir } = p.config;
+        if (body.version !== p.config.version)
+          return json({ error: "workflow.json changed meanwhile: look at it again", changed: true }, 409);
+        // a run going works from the workflow.json it started with: blocks change between runs
+        if (readLocks(dir).length) return json({ error: "a run is going: change the blocks once it is over" }, 409);
+        const op = body.op as EditOp;
+        if (!op || typeof op !== "object" || !LISTS.includes(op.list))
+          return json({ error: "bad change" }, 400);
+        const file = join(dir, CONFIG_FILE);
+        let out: ReturnType<typeof applyEdit>;
+        try {
+          out = applyEdit(readFileSync(file, "utf8"), op);
+        } catch (err) {
+          if (err instanceof EditError) return json({ error: err.message, problems: err.problems }, 422);
+          throw err;
+        }
+        // written whole or not at all: a half-written file would be read as broken by a run starting now
+        const tmp = `${file}.${process.pid}.tmp`;
+        writeFileSync(tmp, out.text);
+        renameSync(tmp, file);
+        // a change made here is the user's own: a project they trusted stays trusted with its new commands
+        const config = loadConfig(dir);
+        if (p.trusted) {
+          const s = load();
+          s.trusted[dir] = { hash: config.hash, commands: commandsOf(config) };
+          save(s);
+        }
+        return json({ ok: true, version: config.version, id: out.id, removed: out.removed });
+      }
       case "POST /api/settings": {
         const p = project(str(body.dir));
         if (p instanceof Response) return p;
@@ -374,29 +435,40 @@ async function snapshot({ config, trusted, previous }: Project, scheduler: Sched
       dir: config.dir,
       name: config.name,
       noun: config.item.noun,
-      // script: whether its box offers "Script" (POST /api/open opens it)
-      find: config.find
-        ? {
-            label: config.find.label,
-            hint: config.find.hint,
-            about: config.find.about,
-            script: config.find.script !== null,
-          }
-        : null,
-      steps: config.steps.map(({ id, label, hint, about, outputs, retryFrom, script }) => ({
+      // which version of workflow.json this is: an edit applies to it (POST /api/edit)
+      version: config.version,
+      // script: whether its box offers "Script" (POST /api/open opens it); run and the rest: for editing
+      before: config.before.map(({ id, label, hint, about, run, newItems, script }) => ({
         id,
         label,
-        about,
         hint,
-        outputs: outputs.map((o) => o.label),
-        retryFrom,
+        about,
+        run,
+        newItems,
         script: script !== null,
       })),
-      after: config.after.map(({ id, label, hint, about, script }) => ({
+      steps: config.steps.map(
+        ({ id, label, hint, about, run, done, outputs, retryFrom, atATime, pauseBetween, script }) => ({
+          id,
+          label,
+          about,
+          hint,
+          run,
+          done,
+          outputs: outputs.map((o) => o.label),
+          retryFrom,
+          atATime,
+          pauseBetween,
+          script: script !== null,
+        }),
+      ),
+      after: config.after.map(({ id, label, hint, about, run, on, script }) => ({
         id,
         label,
         hint,
         about,
+        run,
+        on,
         script: script !== null,
       })),
       settings: config.settings,
@@ -453,10 +525,9 @@ export function changes(before: Command[] | null, now: Command[]) {
   return list;
 }
 
-/** The script of a step (an item step, "find", or an end step), if it has one. */
+/** The script of a block (before the items, for each item, or at the end), if it has one. */
 function scriptOf(config: Config, step: string): string | null {
-  if (step === "find") return config.find?.script ?? null;
-  return [...config.steps, ...config.after].find((s) => s.id === step)?.script ?? null;
+  return [...config.before, ...config.steps, ...config.after].find((s) => s.id === step)?.script ?? null;
 }
 
 /** The files a step's command reported for an item, from its latest attempt that reported any. */
@@ -684,6 +755,14 @@ async function readBody(req: Request): Promise<Record<string, unknown>> {
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
+
+function isDir(dir: string): boolean {
+  try {
+    return statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
 
 function json(data: unknown, status = 200): Response {
   return Response.json(data, { status, headers: { "cache-control": "no-store" } });

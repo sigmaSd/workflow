@@ -19,8 +19,10 @@ export type RunSummary = {
   ended: number | null;
   /** The new items the source found, that weren't items before (null: the source didn't run, a list of ids did). */
   found: string[] | null;
-  /** The source failed: its error. */
+  /** A source failed: its error. */
   findError: string | null;
+  /** Another block run before the items failed (updating a tool…): which, and its error. */
+  beforeError: { step: string; error: string } | null;
   /** Items that went through their steps. */
   done: string[];
   failed: { item: string; step: string; error: string | null }[];
@@ -48,6 +50,7 @@ const T = {
   found: (k: number, noun: string) => `Found ${k} new ${noun}.`,
   foundNone: "Found nothing new.",
   findFailed: (plural: string, error: string) => `Couldn't look for new ${plural}: ${error}`,
+  beforeFailed: (step: string, error: string) => `${step} failed: ${error}`,
   doneList: (list: string) => `Done: ${list}.`,
   failedAt: (item: string, step: string, error: string | null) =>
     `Failed: ${item} at ${step}${error ? ` (${error})` : ""}.`,
@@ -75,7 +78,13 @@ export function summarize(config: Config, r: Run): RunSummary {
   const { events, info } = r;
   const planned = events.find((e) => e.step === PLAN && e.plan);
   const plan = new Set(planned?.plan ?? []);
-  const find = events.findLast((e) => e.step === "find" && !e.item && e.event !== "start");
+  // the blocks before the items, and among them the sources: what they found, whether one failed
+  const once = (ids: Set<string>) =>
+    events.filter((e) => ids.has(e.step) && !e.item && e.event !== "start" && e.event !== "skipped");
+  const sources = once(new Set(config.before.filter((b) => b.newItems).map((b) => b.id)));
+  const others = once(new Set(config.before.filter((b) => !b.newItems).map((b) => b.id)));
+  const sourceFailed = sources.find((e) => e.event === "failed");
+  const otherFailed = others.find((e) => e.event === "failed");
   // the last attempt of an item, at the step where it stopped
   const lastOf = (item: string, event: RunEvent["event"]) =>
     events.findLast((e) => e.item === item && !e.step.startsWith("_") && e.event === event);
@@ -85,10 +94,12 @@ export function summarize(config: Config, r: Run): RunSummary {
     started: info.started,
     ended: r.ended,
     // new: not an item before this run (recorded since 30 Nov 2026; before, what it found and took)
-    found: find
-      ? (planned?.fresh ?? (find.found ?? []).map((f) => f.id).filter((id) => plan.has(id)))
+    found: sources.length
+      ? (planned?.fresh ??
+        sources.flatMap((e) => (e.found ?? []).map((f) => f.id)).filter((id) => plan.has(id)))
       : null,
-    findError: find?.event === "failed" ? (find.error ?? "failed") : null,
+    findError: sourceFailed ? (sourceFailed.error ?? "failed") : null,
+    beforeError: otherFailed ? { step: otherFailed.step, error: otherFailed.error ?? "failed" } : null,
     done: [],
     failed: [],
     waiting: [],
@@ -124,7 +135,13 @@ export function summarize(config: Config, r: Run): RunSummary {
 
 /** Whether the run went wrong somewhere: an item or an end step failed, the source failed, or the run broke. */
 export function hadFailures(s: RunSummary): boolean {
-  return !!(s.failed.length || s.findError || s.crashed || s.end.some((e) => e.status === "failed"));
+  return !!(
+    s.failed.length ||
+    s.findError ||
+    s.beforeError ||
+    s.crashed ||
+    s.end.some((e) => e.status === "failed")
+  );
 }
 
 /** A summary in words, with the project's names for its items and steps. */
@@ -132,8 +149,7 @@ export function describe(config: Config, s: RunSummary): Told {
   const [one, many] = config.item.noun;
   const n = (k: number) => `${k} ${k === 1 ? one : many}`;
   const label = (id: string) =>
-    [...config.steps, ...config.after].find((x) => x.id === id)?.label ??
-    (id === "find" ? (config.find?.label ?? id) : id);
+    [...config.before, ...config.steps, ...config.after].find((x) => x.id === id)?.label ?? id;
   const capped = <X>(list: X[], line: (x: X) => string) =>
     list.length > MAX_LINES
       ? [...list.slice(0, MAX_LINES).map(line), T.more(list.length - MAX_LINES)]
@@ -145,11 +161,13 @@ export function describe(config: Config, s: RunSummary): Told {
   if (s.done.length) head.push(T.done(count(s.done.length)));
   if (s.failed.length) head.push(T.failed(count(s.failed.length)));
   if (s.waiting.length && !s.done.length && !s.failed.length) head.push(T.waiting(n(s.waiting.length)));
+  if (s.beforeError) head.push(T.stepFailed(label(s.beforeError.step)));
   for (const e of s.end) if (e.status === "failed") head.push(T.stepFailed(label(e.step)));
   if (!head.length) head.push(T.nothingNew);
 
   const body: string[] = [];
   if (s.crashed) body.push(T.crashed(lastLine(s.crashed)));
+  if (s.beforeError) body.push(T.beforeFailed(label(s.beforeError.step), lastLine(s.beforeError.error)));
   if (s.findError) body.push(T.findFailed(many, lastLine(s.findError)));
   else if (s.found) body.push(s.found.length ? T.found(s.found.length, s.found.length === 1 ? one : many) : T.foundNone);
   if (s.done.length) body.push(T.doneList(listed(s.done)));

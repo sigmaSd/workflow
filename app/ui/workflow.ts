@@ -78,6 +78,23 @@ type Snapshot = {
   };
   /** The runs going that are this app's own (an end step can be added to them, and taken back). */
   here: string[];
+  /** Start on its own at a time (src/schedule.ts: a systemd user timer), and how its last such run went. */
+  schedule: {
+    available: boolean;
+    why: "platform" | "systemd" | "node" | "cli" | null;
+    on: boolean;
+    time: string;
+    days: string[];
+    next: number | null;
+    last: {
+      runId: string;
+      started: number;
+      ended: number | null;
+      title: string;
+      body: string[];
+      ok: boolean;
+    } | null;
+  };
   settings: {
     values: Record<string, string | number | boolean>;
     atATime: Record<string, number | null>;
@@ -127,6 +144,8 @@ type Trail = {
     state: StepState | null;
     attempts: {
       runId: string;
+      /** Who started that run: "window", "terminal" or "timer". */
+      by: string;
       event: string;
       t: number;
       ms: number | null;
@@ -446,7 +465,118 @@ function projectHead(): HTMLElement {
           pending?.kind === "start" ? S.starting : S.start,
         )
       : null,
+    p ? scheduleControl() : null,
   );
+}
+
+/** Days of the week as the server writes them (systemd's names), Monday first. */
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/** "Every day", or the days it runs on: "Mon, Wed, Fri". */
+const daysText = (days: string[]) =>
+  days.length === DAYS.length ? S.everyDay : days.map((d) => S.dayNames[d] ?? d).join(", ");
+
+/**
+ * The schedule beside Start: "⏰ Off", or when it runs and when next ("⏰ Every day at 23:30 · next: today
+ * 23:30"). It opens a small popover to set the time and days, turn it on or off (the server writes the
+ * systemd timer, src/schedule.ts). Where scheduling isn't available, it says so and does nothing.
+ */
+function scheduleControl(): HTMLElement {
+  const sc = snap!.schedule;
+  const label = !sc.available
+    ? S.scheduleNone
+    : sc.on
+      ? S.scheduleOn(daysText(sc.days), sc.time, sc.next ? S.when(sc.next) : null)
+      : S.scheduleOff;
+  return h(
+    "button",
+    {
+      class: `small schedule${sc.on ? " on" : ""}${sc.last && !sc.last.ok ? " bad" : ""}`,
+      "data-menu": true,
+      "data-key": "schedule",
+      "aria-haspopup": "dialog",
+      disabled: !sc.available,
+      title: sc.available ? S.scheduleHelp : S.scheduleWhy[sc.why ?? "platform"],
+      onclick: (e: Event) => openSchedule(e.currentTarget as HTMLElement),
+    },
+    label,
+  );
+}
+
+/** The schedule's popover: time, days, how the last scheduled run went, and Turn on / Save / Turn off. */
+function openSchedule(anchor: HTMLElement): void {
+  const was = document.querySelector(".menu.schedule-pop");
+  closeMenus();
+  if (was) return; // a second click on the button closes it
+  const { schedule: sc, project: p } = snap!;
+  const time = h("input", { type: "time", value: sc.time, required: true, "aria-label": S.timeField });
+  const boxes = DAYS.map(
+    (d) => h("input", { type: "checkbox", value: d, checked: sc.days.includes(d) }) as HTMLInputElement,
+  );
+  // its commands would run with nobody watching: only once the user has looked at them and trusted them
+  const blocked = !sc.on && !p.trusted;
+  const buttons: HTMLButtonElement[] = [];
+  const save = async (on: boolean) => {
+    const days = boxes.filter((b) => b.checked).map((b) => b.value);
+    const t = (time as HTMLInputElement).value;
+    if (on && !/^\d{2}:\d{2}$/.test(t)) return toast(S.noTime);
+    if (on && !days.length) return toast(S.noDays);
+    for (const b of buttons) b.disabled = true;
+    try {
+      const r = await api<{ error?: string }>("/api/schedule", { dir: p.dir, on, time: t, days });
+      if (r.error) throw new Error(r.error);
+      closeMenus();
+    } catch (err) {
+      fail(err);
+      for (const b of buttons) b.disabled = false;
+    }
+  };
+  const button = (label: string, cls: string, on: boolean, disabled = false) => {
+    const b = h("button", { class: cls, disabled, onclick: () => void save(on) }, label) as HTMLButtonElement;
+    buttons.push(b);
+    return b;
+  };
+  const last = sc.last;
+  const pop = h(
+    "div",
+    {
+      class: "menu settings-pop schedule-pop",
+      role: "dialog",
+      "aria-label": S.scheduleTitle,
+      "data-return": "schedule",
+      style: "top:0;left:0",
+    },
+    h("b", {}, S.scheduleTitle),
+    h("p", { class: "muted" }, S.scheduleAbout),
+    h("label", { class: "setting" }, h("span", {}, S.timeField), time),
+    h(
+      "fieldset",
+      { class: "days" },
+      h("legend", {}, S.daysField),
+      DAYS.map((d, i) => h("label", { class: "day" }, boxes[i], S.dayNames[d] ?? d)),
+    ),
+    last
+      ? h(
+          "div",
+          { class: `sched-last ${last.ok ? "ok" : "bad"}` },
+          h("div", { class: "muted" }, S.lastScheduled(S.when(last.started))),
+          h("div", {}, last.title),
+          last.body.map((line) => h("div", { class: "muted", dir: "auto" }, line)),
+        )
+      : null,
+    blocked ? h("p", { class: "warn" }, S.scheduleTrustFirst) : null,
+    h(
+      "div",
+      { class: "pop-actions" },
+      sc.on
+        ? [button(S.save, "primary small", true), button(S.turnOff, "small", false)]
+        : button(S.turnOn, "primary small", true, blocked),
+      h("button", { class: "small", onclick: () => closeMenus() }, S.cancel),
+    ),
+  );
+  document.body.append(pop);
+  placeInside(pop, anchor.getBoundingClientRect());
+  time.focus();
 }
 
 /** workflow.json (no step), or a step's script, in the user's default app for it (src/shell.ts openPath). */
@@ -926,6 +1056,7 @@ function renderDiagram(force = true): void {
     state.find,
     state.after,
     snap!.here,
+    snap!.schedule,
     state.runs.map((r) => [
       r.kind,
       r.queued,
@@ -1388,7 +1519,7 @@ function runPart(run: Run): HTMLElement {
       "div",
       { class: "runbar-head" },
       h("b", {}, S.runningNow),
-      h("span", { class: "muted" }, ` ${S.by[run.by] ?? ""} · ${S.ago(Date.now() - run.started)}`),
+      h("span", { class: "muted" }, ` ${S.byOf(run.by, run.started)} · ${S.ago(Date.now() - run.started)}`),
       h("span", { class: "grow" }),
       h("span", {}, what),
       // here rather than in the top bar (the window's title bar): Stop shows only while there is a run
@@ -1909,7 +2040,7 @@ async function renderDetail(): Promise<void> {
                   h(
                     "span",
                     { class: "muted" },
-                    ` ${new Date(a.t).toLocaleString()}${a.ms ? ` · ${S.took(a.ms)}` : ""} `,
+                    ` ${new Date(a.t).toLocaleString()}${a.ms ? ` · ${S.took(a.ms)}` : ""}${a.by === "timer" ? ` · ${S.byOf(a.by, a.t)}` : ""} `,
                   ),
                   h(
                     "button",

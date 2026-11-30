@@ -24,13 +24,31 @@ In the desktop menu, always the latest code: `vp run install-dev` once. Each lau
 Trying things without touching your data: `WORKFLOW_DATA=~/dev/tmp/workflow-scratch` before the command. Live
 page edits in a browser tab: `vp dev`, then open the address it prints.
 
-From a terminal or a timer (same runs, same log, visible in the window):
+## On a schedule
+
+⏰ next to ▶ Start runs Start on its own at a time you choose (23:30 every day at first, or on some days),
+with the window closed too, and at the next start-up if the computer was off then. A notification says how
+it went: new items, what failed and where, what is waiting, and whether it built and published. A project
+must be trusted first, since its commands then run with nobody watching.
+
+It is a systemd user timer (Linux): Workflow writes `~/.config/systemd/user/workflow-<name>.service` and
+`.timer`, and removes them when you turn it off. Its journal: `journalctl --user -u workflow-<name>`;
+`systemctl --user list-timers` shows when it runs next. The timer runs this checkout's command line with the
+`node` on Workflow's PATH: moving the checkout means saving the schedule again.
+
+## From a terminal
+
+The same runs and the same log, visible in the window:
 
 ```sh
 node app/cli.ts status ~/dev/islamqa
 node app/cli.ts run ~/dev/islamqa                # start: new and unfinished items, then the end steps
 node app/cli.ts run ~/dev/islamqa --failed       # retry what failed or waited
+node app/cli.ts run ~/dev/islamqa --notify       # and a desktop notification at the end (what the timer runs)
 ```
+
+Exit codes: 0 done, 1 something failed, 2 bad arguments or workflow.json, 3 a run was already going
+(with `--notify`: a "skipped" notification and 0).
 
 ## Develop
 

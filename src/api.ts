@@ -1,10 +1,11 @@
 // The window's API: every /api/* request, once the guard (src/guard.ts, in app/server.ts) let it through.
 // Web-standard Request in, Response out; undefined: no such route (the server answers 404).
 // The routes themselves are in src/routes.ts; here they get the app's data folder, version, folder picker and
-// file opener.
+// file opener, and the user's systemd for the projects' schedules (src/schedule.ts).
 
 import { DATA_DIR } from "./paths.ts";
 import { createRoutes } from "./routes.ts";
+import { Scheduler } from "./schedule.ts";
 import { appVersion, openPath, pickFolder } from "./shell.ts";
 
 const routes = createRoutes({
@@ -14,6 +15,7 @@ const routes = createRoutes({
   },
   pickFolder,
   openPath,
+  scheduler: new Scheduler(),
 });
 
 export function handle(request: Request): Promise<Response | undefined> {

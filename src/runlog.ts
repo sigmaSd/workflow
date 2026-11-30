@@ -21,7 +21,7 @@ export type RunInfo = {
   type: "run";
   runId: string;
   started: number;
-  /** "window" or "terminal" (the command line, the timer). */
+  /** "window", "terminal" (the command line) or "timer" (the schedule's runs, `--by timer`; "terminal" before 30 Nov 2026). */
   by: string;
   items: string[] | "start" | "failed" | "unfinished";
   from: string | null;
@@ -52,6 +52,8 @@ export type RunEvent = {
   found?: { id: string; title: string }[];
   /** On the "_plan" event: the items this run goes through, once known. */
   plan?: string[];
+  /** On the "_plan" event of a Start: the ids the source found that weren't items before (the summary's "new"). */
+  fresh?: string[];
   /** What the command reported through the optional API (events.ts): its short result, when to retry, files. */
   note?: string;
   retryAfter?: number;

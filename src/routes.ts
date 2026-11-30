@@ -33,6 +33,8 @@ import { activeRun, activeRuns, type RunRequest, startRun } from "./runner.ts";
 import { cleanValue, effective } from "./settings.ts";
 import { computeState } from "./state.ts";
 import { insideProject } from "./events.ts";
+import { describe, summarize } from "./notify.ts";
+import { cleanWhen, DEFAULT_WHEN, ScheduleError, type ScheduleState, type Scheduler } from "./schedule.ts";
 
 export type RoutesOptions = {
   /** The app's own data folder (recent projects, trusted hashes). */
@@ -44,6 +46,11 @@ export type RoutesOptions = {
   openPath: (file: string) => Promise<boolean>;
   /** How often the live view looks for changes (ms). */
   pollMs?: number;
+  /**
+   * Writes and reads the projects' schedules (systemd user timers, src/schedule.ts). Without one, scheduling
+   * isn't available: the tests pass a fake, and never reach the user's systemd by leaving it out.
+   */
+  scheduler?: Scheduler;
 };
 
 /** What the user approved for a project: the commands' hash, and the commands themselves (to show changes). */
@@ -56,6 +63,23 @@ const isTrusted = (s: Store, config: Config) => {
   return typeof t === "object" && t.hash === config.hash;
 };
 
+function readStore(dataDir: string): Store {
+  try {
+    const s = JSON.parse(readFileSync(join(dataDir, "projects.json"), "utf8")) as Partial<Store>;
+    return { recent: s.recent ?? [], trusted: s.trusted ?? {}, last: s.last ?? null };
+  } catch {
+    return { recent: [], trusted: {}, last: null }; // first launch
+  }
+}
+
+/**
+ * Whether the user trusted this project's workflow.json as it is now, in Workflow's data folder: a scheduled run
+ * (app/cli.ts --by timer) checks it, since its commands run with nobody watching.
+ */
+export function trustedIn(dataDir: string, config: Config): boolean {
+  return isTrusted(readStore(dataDir), config);
+}
+
 /** How many recent projects are remembered. */
 const RECENT = 12;
 /** Outputs and logs are shown up to this size; the rest is cut (the window says so). */
@@ -63,14 +87,7 @@ export const MAX_TEXT = 512 * 1024;
 
 export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Response | undefined> {
   const storeFile = join(opts.dataDir, "projects.json");
-  const load = (): Store => {
-    try {
-      const s = JSON.parse(readFileSync(storeFile, "utf8")) as Partial<Store>;
-      return { recent: s.recent ?? [], trusted: s.trusted ?? {}, last: s.last ?? null };
-    } catch {
-      return { recent: [], trusted: {}, last: null }; // first launch
-    }
-  };
+  const load = () => readStore(opts.dataDir);
   const save = (s: Store) => {
     mkdirSync(opts.dataDir, { recursive: true });
     writeFileSync(storeFile, `${JSON.stringify(s, null, 2)}\n`);
@@ -164,13 +181,19 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
 
       case "GET /api/state": {
         const p = project(q("project"));
-        return p instanceof Response ? p : json(snapshot(p.config, p.trusted, p.previous));
+        return p instanceof Response ? p : json(await snapshot(p, opts.scheduler));
       }
       case "GET /api/events": {
         const p = project(q("project"));
         return p instanceof Response
           ? p
-          : events(p.config.dir, () => project(p.config.dir), req.signal, opts.pollMs ?? 1000);
+          : events(
+              p.config.dir,
+              () => project(p.config.dir),
+              opts.scheduler,
+              req.signal,
+              opts.pollMs ?? 1000,
+            );
       }
       case "GET /api/item": {
         const p = project(q("project"));
@@ -303,6 +326,23 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         }
         return json({ ok: true });
       }
+      case "POST /api/schedule": {
+        // {dir, on: true, time, days} writes and enables the project's timer; {dir, on: false} removes it
+        const p = project(str(body.dir));
+        if (p instanceof Response) return p;
+        if (!opts.scheduler) return json({ error: "scheduling isn't available here", why: "platform" }, 409);
+        const when = body.on === true ? cleanWhen(body.time, body.days) : null;
+        if (body.on !== false && !when) return json({ error: "bad schedule" }, 400);
+        // its commands will run with nobody watching: only those the user looked at and trusted
+        if (when && !p.trusted) return json({ error: "trust this project's workflow.json first" }, 403);
+        try {
+          const schedule = await opts.scheduler.save(p.config.dir, p.config.name, when);
+          return json({ ok: true, schedule });
+        } catch (err) {
+          if (err instanceof ScheduleError) return json({ error: err.message, why: err.why }, 409);
+          return json({ error: (err as Error).message }, 500);
+        }
+      }
       case "POST /api/settings": {
         const p = project(str(body.dir));
         if (p instanceof Response) return p;
@@ -327,7 +367,7 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
 }
 
 /** Everything the window shows for a project. */
-function snapshot(config: Config, trusted: boolean, previous: Command[] | null) {
+async function snapshot({ config, trusted, previous }: Project, scheduler: Scheduler | undefined) {
   const state = computeState(config);
   return {
     project: {
@@ -370,6 +410,28 @@ function snapshot(config: Config, trusted: boolean, previous: Command[] | null) 
     // the runs going that are this process's own: Run on an end box can join them (RunHandle.alsoAfter),
     // Cancel take back what was asked of them
     here: activeRuns(config.dir).map((r) => r.runId),
+    schedule: { ...(await scheduleOf(config, scheduler)), last: lastScheduled(config) },
+  };
+}
+
+/** The project's schedule, or "not available" without a scheduler (tests that don't pass one). */
+async function scheduleOf(config: Config, scheduler: Scheduler | undefined): Promise<ScheduleState> {
+  if (scheduler) return scheduler.read(config.dir, config.name);
+  return { available: false, why: "platform", on: false, ...DEFAULT_WHEN, next: null, unit: "" };
+}
+
+/** The last run the schedule started, in the words its notification used (null: none kept). */
+function lastScheduled(config: Config) {
+  const r = readRuns(config.dir).find((x) => x.info.by === "timer");
+  if (!r) return null;
+  const told = describe(config, summarize(config, r));
+  return {
+    runId: r.info.runId,
+    started: r.info.started,
+    ended: r.ended,
+    title: told.title,
+    body: told.body,
+    ok: told.urgency !== "critical",
   };
 }
 
@@ -417,6 +479,7 @@ function trail(config: Config, id: string) {
     steps: config.steps.map((step) => {
       const attempts: {
         runId: string;
+        by: string;
         event: string;
         t: number;
         ms: number | null;
@@ -428,6 +491,7 @@ function trail(config: Config, id: string) {
           if (e.item === id && e.step === step.id && e.event !== "start" && attempts.length < 10)
             attempts.push({
               runId: run.info.runId,
+              by: run.info.by,
               event: e.event,
               t: e.t,
               ms: e.ms ?? null,
@@ -464,8 +528,8 @@ function trail(config: Config, id: string) {
   };
 }
 
-/** Server-Sent Events: the whole snapshot whenever it changed, checked every pollMs while the window listens. */
-type Loaded = { config: Config; trusted: boolean; previous: Command[] | null } | Response;
+type Project = { config: Config; trusted: boolean; previous: Command[] | null };
+type Loaded = Project | Response;
 
 /** The live views open per project folder, each a function sending a fresh snapshot (if it changed). */
 const watchers = new Map<string, Set<() => void>>();
@@ -483,34 +547,59 @@ function nudge(dir: string): void {
   setTimeout(send, 900).unref?.();
 }
 
-function events(dir: string, reload: () => Loaded, signal: AbortSignal, pollMs: number): Response {
+/** Server-Sent Events: the whole snapshot whenever it changed, checked every pollMs while the window listens. */
+function events(
+  dir: string,
+  reload: () => Loaded,
+  scheduler: Scheduler | undefined,
+  signal: AbortSignal,
+  pollMs: number,
+): Response {
   const encoder = new TextEncoder();
   let timer: ReturnType<typeof setInterval> | undefined;
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       let last = "";
-      const tick = () => {
-        const p = reload();
-        const data =
-          p instanceof Response
-            ? JSON.stringify({ error: "project unavailable" })
-            : JSON.stringify(snapshot(p.config, p.trusted, p.previous));
-        if (data === last) return;
-        last = data;
+      // one snapshot at a time (asking systemd for the next run takes a moment): a tick meanwhile asks for
+      // another after it, so what was just done still shows
+      let busy = false;
+      let again = false;
+      const tick = async (): Promise<void> => {
+        if (busy) {
+          again = true;
+          return;
+        }
+        busy = true;
         try {
-          controller.enqueue(encoder.encode(`event: state\ndata: ${data}\n\n`));
-        } catch {
-          clearInterval(timer); // the window went away
+          const p = reload();
+          const data =
+            p instanceof Response
+              ? JSON.stringify({ error: "project unavailable" })
+              : JSON.stringify(await snapshot(p, scheduler));
+          if (data === last) return;
+          last = data;
+          try {
+            controller.enqueue(encoder.encode(`event: state\ndata: ${data}\n\n`));
+          } catch {
+            clearInterval(timer); // the window went away
+          }
+        } finally {
+          busy = false;
+          if (again) {
+            again = false;
+            void tick();
+          }
         }
       };
-      tick();
-      timer = setInterval(tick, pollMs);
+      void tick();
+      timer = setInterval(() => void tick(), pollMs);
       const mine = watchers.get(dir) ?? new Set<() => void>();
-      mine.add(tick);
+      const nudged = () => void tick();
+      mine.add(nudged);
       watchers.set(dir, mine);
       signal.addEventListener("abort", () => {
         clearInterval(timer);
-        mine.delete(tick);
+        mine.delete(nudged);
         try {
           controller.close();
         } catch {

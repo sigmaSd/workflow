@@ -131,7 +131,7 @@ All under `<project>/.workflow/` (the project's `.gitignore` gets a line):
   model as the window.
 - `aside.json`: the items set aside, `{ "<id>": { "reason", "t", "by": "you" | "<step id>" } }`. In the
   project for the same reason: the evening timer leaves them alone too.
-- `runs/<runId>.jsonl`: one line per event `{ t, item?, step, event: "start"|"done"|"waiting"|"failed"|"skipped", code?, ms?, error?, note?, outputs?, gone? }`, plus a first line describing the run (who started it, items, from-step, `afterFrom` for a run of the end steps alone, settings, and the end steps' Auto switches at its start, which it goes by to the end). The source's "done" event carries the ids it `found` (and its note); bookkeeping lines feed the run bar and the boxes: `_plan` (its items), `_item` (an item left the run), `_also` (an end step asked for or taken back), `_chain` (it reached its end steps: where its chain starts, `from`), `_wait` (waiting for the end lock: "start", then "done" once it has it).
+- `runs/<runId>.jsonl`: one line per event `{ t, item?, step, event: "start"|"done"|"waiting"|"failed"|"skipped", code?, ms?, error?, note?, outputs?, gone? }`, plus a first line describing the run (who started it, items, from-step, `afterFrom` for a run of the end steps alone, settings, and the end steps' Auto switches at its start, which it goes by to the end). The source's "done" event carries the ids it `found` (and its note); bookkeeping lines feed the run bar and the boxes: `_plan` (its items, and for Start `fresh`: those the source found that weren't items before, the summary's "new"), `_item` (an item left the run), `_also` (an end step asked for or taken back), `_chain` (it reached its end steps: where its chain starts, `from`), `_wait` (waiting for the end lock: "start", then "done" once it has it).
 - `logs/<runId>/<item>.<step>.log` (after steps: `_.<step>.log`): the command's whole output.
 - Two locks, `{ pid, runId, started, kind }`, whoever started the run (the window, a terminal, the timer): one
   run of each kind at a time per project (30 Nov 2026: episodes and a build can go at the same time, never
@@ -187,8 +187,64 @@ Kept: the last 50 runs and their logs (older ones deleted when a run starts).
 - Each command in its own process group (`detached`), so Stop kills it and whatever it started (codex,
   claude, yt-dlp). Stop right after a start still reaches it: a command not yet in its own group gets the
   signal by its pid, and one about to start when Stop came isn't started (or is ended at once).
-- Used by the window (through the server) and by the command line (`workflow run <folder>`: Start), which
-  the evening timer can call instead of a shell script.
+- Used by the window (through the server) and by the command line (`node app/cli.ts run <folder>`: Start),
+  which the project's schedule runs (below).
+
+## Command line (`app/cli.ts`)
+
+- `run <folder>` (Start), `--failed`, `--unfinished`, `--items a,b [--from s | --only s]`; `status <folder>`.
+- `--notify`: at the end, a desktop notification (`notify-send --app-name=Workflow`) summing the run up in
+  plain words (src/notify.ts, from the run log): the new items found, those done, each failure (item and
+  step, the last line of its error), those waiting, and the end steps ("Then: Build and Publish done", or
+  which failed). Urgency normal, critical when something failed. A run refused because another items run
+  holds the lock (the window's Start was going) is not an error then: a "skipped: a run was already going"
+  notification (low urgency) and exit 0. A workflow.json that doesn't load is a critical notification too.
+- `--by timer`: started by the schedule. The run log says so (`by: "timer"`: the run bar says "from the
+  evening timer", or "morning", by its start time; an item's attempts too), and it runs only if the project
+  is trusted as it is now, in Workflow's data (`projects.json`): its commands run with nobody watching, so a
+  workflow.json changed since it was trusted waits for the user to look (exit 4, a critical notification).
+- The last line printed is the same summary (the timer's journal keeps it). Exit codes: 0 done (waiting
+  items included), 1 something failed (an item, the source, an end step), 2 bad arguments or workflow.json,
+  3 busy (without `--notify`), 4 not trusted (`--by timer`).
+
+## Schedule (`src/schedule.ts`)
+
+Start on its own at a time of day, on chosen days, with the window closed too (the user, 30 Nov 2026). It
+replaces the timers projects installed for themselves (islamqa's `scripts/install-timer.sh` and
+`nightly.sh`): the same idea, in one place for every project.
+
+- A **systemd user timer** per project, written by the server (never the page), in
+  `~/.config/systemd/user/`:
+  - `workflow-<slug>.service`: `Type=oneshot`, `WorkingDirectory=<project>`, `Environment=PATH=<the PATH
+    Workflow runs with>` (so node, pnpm, claude, codex, yt-dlp are found as in the window's runs) and nothing
+    else from the environment (but `WORKFLOW_DATA` when Workflow's data was moved: the trust check reads
+    it), `ExecStart=<node> <checkout>/app/cli.ts run <project> --notify --by timer`.
+  - `workflow-<slug>.timer`: `OnCalendar=` from the days and time (`*-*-* 23:30:00` every day,
+    `Mon,Wed,Fri *-*-* 07:05:00`), `Persistent=true` (the computer off at that time: it runs at the next
+    start-up), `Unit=` the service, `WantedBy=timers.target`.
+  - `<slug>`: the project's name in lower-case letters, digits and dashes (at most 40, "project" when
+    nothing is left), then 8 hex digits of the folder's SHA-256: two projects with one name stay apart, and a
+    renamed project's units are found by their hash (and replaced under the new name).
+  - Both files open with comments saying Workflow made them, for which project, and to change the schedule
+    in the window. Values are escaped for systemd (`%%`, `$$` on the command line, quotes); a line break in
+    a name can't start a line of its own.
+  - Turning it on: write both, `systemctl --user daemon-reload`, `enable --now` the timer, `restart` it (a
+    changed time takes effect now). Off: `disable --now`, `clean --what=state` (the persistent timer's
+    stamp in ~/.local/share/systemd/timers), delete both files, `daemon-reload`, `reset-failed`.
+    A run going on is left to finish.
+- **Which node, which CLI**: the first `node` on Workflow's PATH, as an absolute path, resolved when the
+  schedule is saved (the same node the checkout runs with), and this checkout's `app/cli.ts`. A packaged app
+  (not yet: below) will have to point the timer at its own CLI; until then, a build without `app/cli.ts`
+  says scheduling isn't available.
+- **Read back from the unit files**: on or off, days and time (its `OnCalendar`); nothing else is stored.
+  The next run from `systemctl --user list-timers --output=json <timer>` (asked again every 30 s at most:
+  the window's snapshot comes every second), else worked out from the days and time.
+- **Trust first**: a project must be trusted before its schedule can be turned on (403 otherwise); turning
+  it off always works. And each scheduled run checks again (Command line, above).
+- Not Linux, or no answer from `systemctl --user`: scheduling isn't available, and the window says so.
+- systemctl and the units' folder are passed in (`new Scheduler({ unitDir, systemctl, … })`): the tests
+  use a temp folder and a fake systemctl; the routes without a scheduler (the other tests) say it isn't
+  available, so no test reaches the user's systemd.
 
 ## Server and window
 
@@ -200,7 +256,8 @@ API (all JSON, project = its folder path):
 
 - `GET /api/projects`: recent projects. `POST /api/projects/open {dir}`: reads its `workflow.json`.
 - `GET /api/state?project=`: config, items with per-step status, counts, the runs going (`state.runs`: each
-  with its `kind`, progress, chain, and what it waits for), and which of them are this app's (`here`).
+  with its `kind`, progress, chain, and what it waits for), which of them are this app's (`here`), and the
+  schedule (`schedule`: available or why not, on, time, days, next, and the last scheduled run's summary).
 - `GET /api/events?project=`: Server-Sent Events, `state` whenever something changed (the server checks the
   run log and the `done` files' times every second while a window listens).
 - `GET /api/item?project=&id=`: the item's trail: each step's attempts (from the run logs), outputs (path,
@@ -217,6 +274,9 @@ API (all JSON, project = its folder path):
   window says so). Nothing else: an unknown step or one without a script is refused.
 - `POST /api/aside {dir, ids, reason?}` and `POST /api/aside/undo {dir, ids}`: set aside, bring back.
 - `GET/POST /api/settings?project=`.
+- `POST /api/schedule {dir, on: true, time: "HH:MM", days: ["Mon", …]}` writes and enables the project's
+  timer (a trusted project only: 403), `{dir, on: false}` removes it; `{schedule}` back, 409 `{why}` where
+  scheduling isn't available.
 
 **Trust**: `workflow.json` runs commands as the user, like an npm script. The first time a project is opened
 (or when its `workflow.json` changed), the window lists its commands and asks before anything runs; the
@@ -229,6 +289,12 @@ hash of the trusted file is kept in the app's settings.
 - **The diagram's heading**: the project's name, which opens the project menu (recent projects, Open
   folder…, Open workflow.json), and ▶ Start beside it (the same for every workflow). Running a subset is in
   the items list: "Run these N" for a filter, "Run the N selected" for ticked ones.
+- **The schedule** beside Start: a small button, "⏰ Off" or "⏰ Every day at 23:30 · next: today 23:30"
+  (accent colour when on, red when the last scheduled run failed; "⏰ Not here" and disabled where
+  scheduling isn't available, its tooltip says why). It opens a popover (placed like the menus): the time
+  (23:30 at first), the days (every day at first, a box per day), how the last scheduled run went (the
+  words of its notification), and Turn on, or Save and Turn off. An untrusted project can't be turned on:
+  it says to trust its workflow.json first.
 - **The diagram**: one box per step with its counts (done, running, waiting, failed, to do), arrows
   between. Clicking a count filters the list; a box's ⓘ explains the step (its hint in full first), its
   script button, a small file icon beside the ⓘ titled "Open the script" (when the step runs a file of the
@@ -328,4 +394,5 @@ English strings, kept as keyed objects in one place (`app/ui/strings.ts`), ready
 - Packaging/updates/release (builder.yml, release workflow): when the user wants to install it, not for a
   first version run from the checkout.
 - Drag-and-drop editing of the pipeline.
-- Scheduling inside the app: the systemd timer stays the scheduler and can call `workflow run`.
+- A schedule for a packaged app: the timer runs the checkout's `app/cli.ts` with the system node; a package
+  will need its own command line to point at. Other systems than Linux with systemd.

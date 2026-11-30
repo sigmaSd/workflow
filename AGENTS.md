@@ -9,6 +9,9 @@
   old code. Page only, live edits: `vp dev` (no Electron: the folder dialog answers null).
 - Never run `electron .` on the real data while trying things: `WORKFLOW_DATA=~/dev/tmp/workflow-scratch` (it moves
   Electron's userData too), plus `--no-window` when no window is needed.
+- Trying the schedule (src/schedule.ts) writes real systemd user units, all named `workflow-*`: only on a
+  throwaway project, turn it off afterwards, and check `systemctl --user list-timers --all`. The tests use a
+  fake systemctl and a temp folder.
 - Not done yet (docs/design.md): packaging, updates and releases — no electron-builder/electron-updater,
   `shell/electron/builder.yml`, `updates.ts`, release workflow or release notes until the app is installed.
   `vp run dist` only builds and packs for now. Before the first release: the electron-app-stack checklist,

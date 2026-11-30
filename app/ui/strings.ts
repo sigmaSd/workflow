@@ -26,6 +26,52 @@ export const S = {
   startHelp:
     "Runs the workflow from the beginning: its first box looks for new items (when it has one), then the new ones and every unfinished one go through the steps, and the steps at the end follow. The same as the evening timer.",
   runSelected: (n: number, noun: string) => `Run the ${n} selected ${noun}`,
+
+  scheduleOff: "⏰ Off",
+  scheduleOn: (days: string, time: string, next: string | null) =>
+    `⏰ ${days} at ${time}${next ? ` · next: ${next}` : ""}`,
+  scheduleNone: "⏰ Not here",
+  scheduleHelp: "Start on its own at a set time, even with the window closed. Click to change.",
+  scheduleWhy: {
+    platform: "Scheduling isn't available here: it uses systemd's timers, on Linux.",
+    systemd: "Scheduling isn't available here: systemd's user manager doesn't answer (systemctl --user).",
+    node: "Scheduling isn't available here: no node program on Workflow's PATH to run it with.",
+    cli: "Scheduling isn't available in this build of Workflow: it runs Workflow's command line from its checkout.",
+  } as Record<string, string>,
+  scheduleTitle: "Start on a schedule",
+  scheduleAbout:
+    "Start runs by itself at this time, even with the window closed (a systemd timer). If the computer is off then, it runs at the next start-up. A notification says how it went.",
+  timeField: "Time",
+  daysField: "Days",
+  everyDay: "Every day",
+  dayNames: {
+    Mon: "Mon",
+    Tue: "Tue",
+    Wed: "Wed",
+    Thu: "Thu",
+    Fri: "Fri",
+    Sat: "Sat",
+    Sun: "Sun",
+  } as Record<string, string>,
+  turnOn: "Turn on",
+  turnOff: "Turn off",
+  save: "Save",
+  noDays: "Pick at least one day.",
+  noTime: "Set a time, like 23:30.",
+  scheduleTrustFirst: "Trust this project's workflow.json first: its commands will run with nobody watching.",
+  lastScheduled: (when: string) => `Last run from the timer, ${when}:`,
+  /** A time near now: "today 23:30", "tomorrow 07:05", "Wed 23:30", "3 Dec 23:30". */
+  when: (t: number) => {
+    const d = new Date(t);
+    const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const days = Math.round((day(d) - day(new Date())) / 86_400_000);
+    if (days === 0) return `today ${time}`;
+    if (days === 1) return `tomorrow ${time}`;
+    if (days === -1) return `yesterday ${time}`;
+    if (Math.abs(days) < 7) return `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
+    return `${d.toLocaleDateString([], { day: "numeric", month: "short" })} ${time}`;
+  },
   stopHelp: "Stops this run's commands running now. Start picks up where it stopped.",
   stopEndHelp: "Stops this run of the steps at the end. Run on a box starts them again.",
   clearSelection: "Clear",
@@ -156,7 +202,16 @@ export const S = {
   back: "← Back",
   inspector: "Details",
   noAttempts: "Not run from Workflow yet.",
-  by: { window: "from the window", terminal: "from a terminal" } as Record<string, string>,
+  /** Who started a run: the window, a terminal, or the schedule ("the evening timer" when it started then). */
+  byOf: (by: string, started: number) => {
+    if (by === "window") return "from the window";
+    if (by === "terminal") return "from a terminal";
+    if (by !== "timer") return "";
+    const hour = new Date(started).getHours();
+    if (hour >= 17) return "from the evening timer";
+    if (hour >= 5 && hour < 12) return "from the morning timer";
+    return "from the timer";
+  },
 
   ago: (ms: number) => {
     const s = Math.round(ms / 1000);

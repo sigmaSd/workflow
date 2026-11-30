@@ -404,6 +404,82 @@ code {
   color: var(--muted);
   font-size: 14px;
 }
+/* the schedule beside Start: quiet when off, the accent's colour when on, red after a scheduled run failed */
+.diagram-head .schedule {
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.diagram-head .schedule.on {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.diagram-head .schedule.on.bad {
+  color: var(--danger, #d92d20);
+  border-color: color-mix(in srgb, var(--danger, #d92d20) 45%, var(--line));
+}
+.menu.schedule-pop {
+  width: 320px;
+  user-select: text;
+}
+.schedule-pop p {
+  margin: 4px 0 8px;
+  font-size: 12.5px;
+}
+.schedule-pop input[type="time"] {
+  width: 96px;
+}
+.schedule-pop .days {
+  border: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12.5px;
+}
+.schedule-pop .days legend {
+  color: var(--muted);
+  padding: 0;
+  margin-bottom: 4px;
+}
+.schedule-pop .day {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.schedule-pop .sched-last {
+  margin-top: 10px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  background: color-mix(in srgb, var(--ok, #12b76a) 10%, transparent);
+}
+.schedule-pop .sched-last.bad {
+  background: color-mix(in srgb, var(--danger, #d92d20) 10%, transparent);
+}
+.schedule-pop .warn {
+  color: var(--warn, #b54708);
+}
+.schedule-pop .pop-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 12px;
+}
+/* buttons, not menu entries (.menu button) */
+.menu .pop-actions button {
+  display: inline-block;
+  width: auto;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.menu .pop-actions button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent, #fff);
+}
 .setting {
   display: flex;
   align-items: center;

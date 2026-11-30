@@ -50,7 +50,8 @@ export type RunRequest = {
    * ones after it if their Auto is on (Run on an end box). `items` is then ignored.
    */
   afterFrom?: string | null;
-  by: "window" | "terminal";
+  /** Who started it: the window, a terminal, or the project's schedule (src/schedule.ts: `--by timer`). */
+  by: "window" | "terminal" | "timer";
 };
 
 export type RunHandle = {
@@ -222,6 +223,7 @@ async function go(
   const byId = new Map(before.items.map((i) => [i.id, i]));
 
   let ids: string[];
+  let fresh: string[] | undefined; // Start: what the source found that wasn't an item before
   if (req.afterFrom) {
     // it holds the end lock already (startRun)
     const at = Math.max(
@@ -241,6 +243,7 @@ async function go(
     const found = (config.find ? await find(ctx) : []).filter(
       (id) => pursued(id) && byId.get(id)?.status !== "done",
     );
+    fresh = found.filter((id) => !byId.has(id));
     const now = Date.now();
     const unfinished = [...byId.values()]
       .filter((i) => i.status !== "done" && i.status !== "aside")
@@ -255,7 +258,7 @@ async function go(
   } else {
     ids = [...new Set(req.items)].filter((id) => ID_RE.test(id));
   }
-  appendEvent(dir, runId, { t: Date.now(), step: PLAN, event: "done", plan: ids });
+  appendEvent(dir, runId, { t: Date.now(), step: PLAN, event: "done", plan: ids, fresh });
 
   const fromIndex = req.from ? steps.findIndex((s) => s.id === req.from) : -1;
   const onlyIndex = req.only ? steps.findIndex((s) => s.id === req.only) : -1;

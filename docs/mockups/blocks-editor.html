@@ -1,9 +1,13 @@
 <!doctype html>
 <!--
-  Mockup (not the app): building a workflow by creating blocks right in the diagram. Open it in a browser.
-  It uses Workflow's own colours and shapes (app/ui/style.css) but runs nothing: "workflow.json saved" and
-  "Try" are pretend. Agreed with the user on 30 Nov 2026 as the way to create and edit workflows from the
-  window, instead of a step-by-step wizard. Light and dark follow the system.
+  Mockup (not the app): building a workflow from blocks right in the window. Open it in a browser; nothing
+  runs or saves. Agreed with the user on 30 Nov 2026:
+  - one flow of blocks; each block runs either "for each item" or "once per run";
+  - the per-item blocks sit in the "For each item" loop; once blocks go before it or after it, never between
+    per-item steps (that would make every item wait for the others);
+  - a once block before the loop can give new items (its printed lines): that is the old "source";
+  - a block needs only a name and a command, the rest is in the panel on the right.
+  Light and dark follow the system. Icons are drawn here (no emoji, no icon font).
 -->
 <html lang="en">
   <head>
@@ -12,54 +16,62 @@
     <title>Workflow · blocks editor mockup</title>
     <style>
       :root {
-        --bg: #f5f6f8;
+        --bg: #f3f4f7;
+        --canvas: #f6f7f9;
+        --grid: #d5dae1;
         --panel: #fff;
+        --panel-2: #f8f9fb;
         --text: #1d2330;
         --muted: #6b7280;
+        --faint: #9aa1ac;
         --line: #e3e6eb;
-        --line-strong: #aeb4bd;
-        --hover: #f8fafb;
+        --line-strong: #c4cad3;
         --chip: #eef0f3;
         --accent: #1e8fa3;
-        --accent-soft: #e6f4f6;
-        --danger: #b42318;
+        --accent-soft: #e3f3f6;
+        --purple: #6941c6;
+        --purple-soft: #f1ecfd;
         --ok: #18794e;
-        --ok-soft: #e8f5ee;
-        --warn: #b54708;
+        --ok-soft: #e6f4ec;
+        --danger: #b42318;
+        --danger-soft: #fdecea;
         --on-accent: #fff;
+        --term-bg: #12161c;
+        --term-text: #d6dbe3;
+        --shadow: 0 1px 2px rgb(16 24 40 / 0.05), 0 4px 14px rgb(16 24 40 / 0.06);
+        --shadow-lift: 0 2px 4px rgb(16 24 40 / 0.06), 0 10px 28px rgb(16 24 40 / 0.1);
         color-scheme: light;
-        font:
-          14px/1.45 system-ui,
-          "Cantarell",
-          "Noto Sans",
-          sans-serif;
-        color: var(--text);
       }
       @media (prefers-color-scheme: dark) {
         :root {
-          --bg: #15181e;
+          --bg: #121419;
+          --canvas: #15181e;
+          --grid: #272c36;
           --panel: #1d2129;
+          --panel-2: #191d24;
           --text: #e4e7ec;
           --muted: #9aa3b2;
+          --faint: #697284;
           --line: #2f3440;
-          --line-strong: #4a505c;
-          --hover: #242933;
+          --line-strong: #474e5b;
           --chip: #2b303a;
           --accent: #3db4c8;
           --accent-soft: #173a41;
-          --danger: #f97066;
+          --purple: #b692f6;
+          --purple-soft: #2a2242;
           --ok: #47cd89;
           --ok-soft: #15301f;
-          --warn: #fdb022;
+          --danger: #f97066;
+          --danger-soft: #3a1d1c;
           --on-accent: #0b1d21;
+          --term-bg: #0d1014;
+          --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 6px 18px rgb(0 0 0 / 0.22);
+          --shadow-lift: 0 2px 6px rgb(0 0 0 / 0.35), 0 14px 32px rgb(0 0 0 / 0.35);
           color-scheme: dark;
         }
       }
       * {
         box-sizing: border-box;
-      }
-      [hidden] {
-        display: none !important;
       }
       html,
       body {
@@ -68,6 +80,12 @@
       }
       body {
         background: var(--bg);
+        color: var(--text);
+        font:
+          14px/1.45 system-ui,
+          "Cantarell",
+          "Noto Sans",
+          sans-serif;
         display: flex;
         flex-direction: column;
         overflow: hidden;
@@ -79,843 +97,2235 @@
         font: inherit;
         color: inherit;
       }
-      button {
-        background: var(--panel);
-        border: 1px solid var(--line);
-        border-radius: 8px;
-        padding: 5px 12px;
-        cursor: pointer;
-      }
-      button:hover:not(:disabled) {
-        background: var(--hover);
-      }
-      button.primary {
-        background: var(--accent);
-        border-color: var(--accent);
-        color: var(--on-accent);
-      }
-      button.primary:hover:not(:disabled) {
-        background: color-mix(in srgb, var(--accent) 82%, var(--text));
-      }
-      button.link {
-        border: none;
-        background: none;
-        padding: 0 4px;
-        color: var(--accent);
-      }
-      button.link:hover {
-        text-decoration: underline;
-        background: none;
-      }
-      button.icon {
-        border: none;
-        background: none;
-        padding: 2px 5px;
-        color: var(--muted);
-        font-size: 13px;
-        border-radius: 6px;
-      }
-      button.icon:hover {
-        color: var(--text);
-        background: var(--hover);
-      }
-      input,
-      select,
-      textarea {
-        background: var(--bg);
-        border: 1px solid var(--line);
-        border-radius: 6px;
-        padding: 5px 8px;
-        width: 100%;
-      }
-      input:focus,
-      select:focus,
-      textarea:focus {
-        outline: 2px solid color-mix(in srgb, var(--accent) 50%, transparent);
-        border-color: var(--accent);
-      }
-      .mono {
+      .mono,
+      code,
+      textarea.mono,
+      input.mono {
         font-family: ui-monospace, "Cascadia Code", "DejaVu Sans Mono", monospace;
-        font-size: 12.5px;
       }
-      .muted {
-        color: var(--muted);
+      .ic {
+        display: inline-flex;
+        width: 16px;
+        height: 16px;
+        flex: none;
+      }
+      .ic svg {
+        width: 100%;
+        height: 100%;
+      }
+      .ic.sm {
+        width: 13px;
+        height: 13px;
+      }
+      .ic.lg {
+        width: 20px;
+        height: 20px;
       }
 
-      /* the window's own title bar: only the app's name */
-      .titlebar {
+      /* buttons */
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        height: 34px;
+        padding: 0 13px;
+        border-radius: 9px;
+        border: 1px solid var(--line);
+        background: var(--panel);
+        cursor: pointer;
+        font-weight: 500;
+        white-space: nowrap;
+      }
+      .btn:hover:not(:disabled) {
+        border-color: var(--line-strong);
+      }
+      .btn:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      .btn.primary {
+        background: var(--accent);
+        border-color: transparent;
+        color: var(--on-accent);
+      }
+      .btn.primary:hover {
+        filter: brightness(1.06);
+      }
+      .btn.ghost {
+        border-color: transparent;
+        background: none;
+        color: var(--muted);
+      }
+      .btn.ghost:hover {
+        color: var(--text);
+        background: var(--chip);
+      }
+      .btn.danger {
+        color: var(--danger);
+        border-color: transparent;
+        background: none;
+      }
+      .btn.danger:hover {
+        background: var(--danger-soft);
+      }
+      .btn.small {
+        height: 28px;
+        padding: 0 10px;
+        font-size: 13px;
+        border-radius: 8px;
+      }
+      .iconbtn {
+        display: inline-grid;
+        place-items: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        border: none;
+        background: none;
+        color: var(--muted);
+        cursor: pointer;
+      }
+      .iconbtn:hover {
+        background: var(--chip);
+        color: var(--text);
+      }
+      .iconbtn.del:hover {
+        background: var(--danger-soft);
+        color: var(--danger);
+      }
+      .seg {
+        display: inline-flex;
+        background: var(--chip);
+        border-radius: 10px;
+        padding: 3px;
+        gap: 2px;
+      }
+      .seg button {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 28px;
+        padding: 0 11px;
+        border: none;
+        border-radius: 7px;
+        background: none;
+        color: var(--muted);
+        cursor: pointer;
+        font-size: 13px;
+        font-weight: 500;
+      }
+      .seg button.on {
+        background: var(--panel);
+        color: var(--text);
+        box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+      }
+      .seg button:disabled {
+        cursor: default;
+        opacity: 0.55;
+      }
+
+      /* top bar */
+      header.bar {
         flex: none;
-        height: 44px;
+        height: 56px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 0 14px 0 16px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--line);
+        user-select: none;
+      }
+      .brand {
         display: flex;
         align-items: center;
         gap: 8px;
-        padding: 0 16px;
-        border-bottom: 1px solid var(--line);
-        background: var(--panel);
-        user-select: none;
+        font-weight: 650;
+        letter-spacing: -0.01em;
       }
-      .titlebar b {
+      .brand .logo {
+        width: 26px;
+        height: 26px;
+        border-radius: 8px;
+        display: grid;
+        place-items: center;
+        color: #fff;
+        background: linear-gradient(135deg, var(--accent), var(--purple));
+      }
+      .brand .logo .ic {
+        width: 15px;
+        height: 15px;
+      }
+      .sep {
+        width: 1px;
+        height: 22px;
+        background: var(--line);
+        margin: 0 4px;
+      }
+      .project {
+        gap: 8px;
         font-weight: 600;
       }
-      .titlebar span {
+      .project .ic {
         color: var(--muted);
-        font-size: 12px;
       }
+      .spacer {
+        flex: 1;
+      }
+      .saved {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--muted);
+        font-size: 12.5px;
+        margin-right: 6px;
+      }
+      .saved .ic {
+        color: var(--ok);
+      }
+      .saved.saving .ic {
+        color: var(--faint);
+      }
+
       main {
         flex: 1;
         display: flex;
         min-height: 0;
       }
-      #content {
+
+      /* the canvas */
+      #canvas {
         flex: 1;
         overflow: auto;
-        padding: 18px 24px 40px;
-        scrollbar-width: none;
+        padding: 26px 24px 140px;
+        position: relative;
+        background-color: var(--canvas);
+        background-image: radial-gradient(circle, var(--grid) 1px, transparent 1.3px);
+        background-size: 22px 22px;
       }
-      #content > * {
-        max-width: 1300px;
-        margin-inline: auto;
+      #flow {
+        max-width: 470px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
       }
 
-      .head {
+      .pill {
+        align-self: center;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        height: 32px;
+        padding: 0 14px;
+        border-radius: 999px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        box-shadow: var(--shadow);
+        color: var(--muted);
+        font-size: 12.5px;
+        white-space: nowrap;
+      }
+      .pill b {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .pill .dotsep {
+        width: 3px;
+        height: 3px;
+        border-radius: 50%;
+        background: var(--faint);
+      }
+      .pill.live {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      .pill.live .pulse {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--accent);
+        animation: pulse 1.2s ease-in-out infinite var(--t, 0s);
+      }
+
+      /* the connectors between blocks, where new blocks go in */
+      .gap {
+        position: relative;
+        height: 38px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .gap::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        bottom: 6px;
+        left: 50%;
+        width: 2px;
+        margin-left: -1px;
+        background: var(--line-strong);
+        border-radius: 1px;
+      }
+      .gap::after {
+        content: "";
+        position: absolute;
+        bottom: 0;
+        left: 50%;
+        margin-left: -5px;
+        border: 5px solid transparent;
+        border-bottom: 0;
+        border-top: 6px solid var(--line-strong);
+      }
+      .gap.inloop::before {
+        background: color-mix(in srgb, var(--accent) 55%, var(--line-strong));
+      }
+      .gap.inloop::after {
+        border-top-color: color-mix(in srgb, var(--accent) 55%, var(--line-strong));
+      }
+      .gap .plus {
+        position: relative;
+        z-index: 1;
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        border: 1px solid var(--line-strong);
+        background: var(--panel);
+        color: var(--muted);
+        cursor: pointer;
+        opacity: 0;
+        transform: scale(0.75);
+        transition:
+          opacity 0.15s,
+          transform 0.15s,
+          color 0.15s,
+          border-color 0.15s;
+      }
+      .gap:hover .plus,
+      .gap .plus:focus-visible {
+        opacity: 1;
+        transform: scale(1);
+      }
+      .gap .plus:hover {
+        color: var(--accent);
+        border-color: var(--accent);
+      }
+      .gap .plus .ic {
+        width: 13px;
+        height: 13px;
+      }
+      .gap .plus-label {
+        position: absolute;
+        left: calc(50% + 20px);
+        font-size: 12px;
+        color: var(--accent);
+        white-space: nowrap;
+        opacity: 0;
+        transition: opacity 0.15s;
+        pointer-events: none;
+      }
+      .gap:hover .plus-label {
+        opacity: 1;
+      }
+      body.dragging .gap .plus,
+      body.dragging .gap .plus-label {
+        display: none;
+      }
+      body.dragging .gap {
+        outline: 1.5px dashed transparent;
+        border-radius: 10px;
+        transition: background 0.1s;
+      }
+      body.dragging .gap.over {
+        background: var(--accent-soft);
+        outline-color: var(--accent);
+      }
+      body.dragging.drag-gives .gap[data-list="each"],
+      body.dragging.drag-gives .gap[data-list="after"] {
+        opacity: 0.25;
+      }
+      .flowdot {
+        position: absolute;
+        left: 50%;
+        width: 8px;
+        height: 8px;
+        margin-left: -4px;
+        border-radius: 50%;
+        z-index: 2;
+        background: var(--accent);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
+        animation: flow 1.3s linear infinite var(--t, 0s);
+      }
+      .flowdot.late {
+        animation-delay: calc(var(--t, 0s) + 0.65s);
+      }
+
+      /* the loop */
+      .loop {
+        position: relative;
+        border-radius: 22px;
+        padding: 14px 18px 4px;
+        border: 1.5px dashed color-mix(in srgb, var(--accent) 50%, transparent);
+        background: linear-gradient(
+          180deg,
+          color-mix(in srgb, var(--accent) 8%, transparent),
+          color-mix(in srgb, var(--accent) 3%, transparent)
+        );
+      }
+      .loop-head {
         display: flex;
         align-items: center;
         gap: 10px;
-        margin-bottom: 16px;
-        user-select: none;
+        flex-wrap: wrap;
       }
-      .head h1 {
+      .loop-head .badge {
+        width: 30px;
+        height: 30px;
+        border-radius: 9px;
+        display: grid;
+        place-items: center;
+        background: var(--accent);
+        color: var(--on-accent);
+      }
+      .loop-head h3 {
         margin: 0;
-        font-size: 20px;
+        font-size: 14px;
       }
-      .toggle {
+      .loop-head .sub {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .loop-head .items {
+        margin-left: auto;
+        display: flex;
+        gap: 5px;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+      }
+      .item {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        font-size: 13px;
-      }
-      .saved {
-        margin-inline-start: auto;
-        font-size: 12.5px;
-        color: var(--muted);
-      }
-      .saved.flash {
-        color: var(--ok);
-      }
-
-      .rowlabel {
-        font-size: 12.5px;
-        color: var(--muted);
-        margin: 18px 0 8px;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-      .rowlabel::after {
-        content: "";
-        flex: 1;
-        border-top: 1px dashed var(--line);
-      }
-      .lane {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: stretch;
-        gap: 8px 0;
-      }
-      .arrow {
-        width: 34px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        color: var(--muted);
-        font-size: 18px;
-        user-select: none;
-      }
-
-      .box {
-        width: 230px;
+        gap: 5px;
+        height: 22px;
+        padding: 0 8px;
+        border-radius: 999px;
+        font:
+          11.5px ui-monospace,
+          "Cascadia Code",
+          "DejaVu Sans Mono",
+          monospace;
         background: var(--panel);
         border: 1px solid var(--line);
-        border-radius: 12px;
-        padding: 10px 12px;
-        position: relative;
-        user-select: none;
+        color: var(--muted);
+        transition: all 0.2s;
       }
-      .box.selected {
+      .item i {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--faint);
+      }
+      .item.working {
         border-color: var(--accent);
-        box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
-      }
-      .box.dragging {
-        opacity: 0.35;
-      }
-      .box.dropbefore {
-        box-shadow: -4px 0 0 var(--accent);
-      }
-      .box .top {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-      }
-      .box .name {
-        font-weight: 600;
-        flex: 1;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .box .tools {
-        display: flex;
-        gap: 0;
-        opacity: 0;
-        transition: opacity 0.15s;
-      }
-      .box:hover .tools,
-      .box.selected .tools,
-      .box:focus-within .tools {
-        opacity: 1;
-      }
-      .box .cmd {
-        margin-top: 4px;
-        color: var(--muted);
-        word-break: break-all;
-      }
-      .box .facts {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 4px;
-        margin-top: 8px;
-      }
-      .chip {
-        font-size: 11.5px;
-        padding: 2px 8px;
-        border-radius: 999px;
-        background: var(--chip);
-        color: var(--muted);
-      }
-      .chip.ok {
-        background: var(--ok-soft);
-        color: var(--ok);
-      }
-      .chip.todo {
-        background: color-mix(in srgb, var(--accent) 14%, transparent);
         color: var(--accent);
       }
-      .box .grip {
-        cursor: grab;
-        color: var(--muted);
-        padding: 0 4px 0 0;
-        font-size: 13px;
+      .item.working i {
+        background: var(--accent);
+        animation: pulse 1s infinite var(--t, 0s);
       }
-      .box.source {
-        border-style: solid;
+      .item.done {
+        color: var(--ok);
+        border-color: color-mix(in srgb, var(--ok) 40%, transparent);
       }
-      .add {
-        width: 230px;
-        min-height: 86px;
+      .item.done i {
+        background: var(--ok);
+      }
+      .item.failed {
+        color: var(--danger);
+        border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+      }
+      .item.failed i {
+        background: var(--danger);
+      }
+      .loop-empty {
+        margin: 0;
+        padding: 22px 16px;
+        border-radius: 14px;
         border: 1.5px dashed var(--line-strong);
-        border-radius: 12px;
-        background: none;
+        background: color-mix(in srgb, var(--panel) 70%, transparent);
+        text-align: center;
+        cursor: pointer;
+        width: 100%;
         color: var(--muted);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-        font-size: 13.5px;
       }
-      .addgroup {
-        display: flex;
-      }
-      .add:disabled {
-        opacity: 0.5;
-        cursor: default;
-      }
-      .add:hover:not(:disabled) {
+      button.loop-empty:hover {
         border-color: var(--accent);
         color: var(--accent);
         background: var(--accent-soft);
       }
-      .box.editing {
-        border-color: var(--accent);
-      }
-      .box.editing label {
-        display: block;
-        font-size: 12px;
-        color: var(--muted);
-        margin: 6px 0 3px;
-      }
-      .box.editing .err {
-        color: var(--danger);
-        font-size: 12px;
-        margin-top: 4px;
-        min-height: 16px;
-      }
-      .box.editing .actions {
+      .loop-empty strong {
         display: flex;
-        gap: 6px;
-        margin-top: 4px;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        font-size: 14.5px;
+        color: inherit;
+        margin-bottom: 3px;
       }
-      .locked .add,
-      .locked .addgroup,
-      .locked .tools,
-      .locked .grip {
-        display: none;
-      }
-      .empty-note {
-        color: var(--muted);
-        font-size: 13px;
-        margin: 2px 0 0;
+      .loop-empty span {
+        font-size: 12.5px;
       }
 
-      /* the inspector on the right: a box's full set of fields, or a try's log */
+      /* blocks */
+      .card {
+        position: relative;
+        display: grid;
+        grid-template-columns: 40px 1fr;
+        gap: 12px;
+        padding: 12px 14px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        box-shadow: var(--shadow);
+        cursor: pointer;
+        transition:
+          border-color 0.15s,
+          box-shadow 0.15s;
+        outline: none;
+      }
+      .card:hover {
+        border-color: var(--line-strong);
+        box-shadow: var(--shadow-lift);
+      }
+      .card:focus-visible,
+      .card.selected {
+        border-color: var(--accent);
+        box-shadow:
+          0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent),
+          var(--shadow-lift);
+      }
+      .card.ghost {
+        opacity: 0.35;
+      }
+      .card.working {
+        border-color: var(--accent);
+        animation: glow 1.6s ease-in-out infinite var(--t, 0s);
+      }
+      .card.flash {
+        animation: flash 0.9s ease-out;
+      }
+      .tile {
+        width: 40px;
+        height: 40px;
+        border-radius: 11px;
+        display: grid;
+        place-items: center;
+        font-weight: 700;
+        font-size: 15px;
+        position: relative;
+      }
+      .card.each .tile {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .card.once .tile {
+        background: var(--purple-soft);
+        color: var(--purple);
+      }
+      .card.working .tile::after {
+        content: "";
+        position: absolute;
+        inset: -3px;
+        border-radius: 13px;
+        border: 2px solid transparent;
+        border-top-color: currentColor;
+        animation: spin 0.9s linear infinite var(--t, 0s);
+      }
+      .card .body {
+        min-width: 0;
+      }
+      .card .title {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 22px;
+        padding-right: 64px;
+      }
+      .card .name {
+        font-weight: 600;
+        font-size: 14.5px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .kind {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 11px;
+        font-weight: 600;
+        padding: 1px 7px 1px 5px;
+        border-radius: 999px;
+        white-space: nowrap;
+        flex: none;
+      }
+      .card.each .kind {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .card.once .kind {
+        background: var(--purple-soft);
+        color: var(--purple);
+      }
+      .card .cmd {
+        display: block;
+        margin-top: 6px;
+        padding: 4px 8px;
+        border-radius: 7px;
+        font-size: 12px;
+        color: var(--muted);
+        background: var(--panel-2);
+        border: 1px solid var(--line);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .card .foot {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 9px;
+        font-size: 12px;
+        color: var(--muted);
+        flex-wrap: wrap;
+      }
+      .card .foot .ok {
+        color: var(--ok);
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .card .foot .bad {
+        color: var(--danger);
+      }
+      .card .foot .here {
+        color: var(--accent);
+      }
+      .tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 20px;
+        padding: 0 7px;
+        border-radius: 6px;
+        background: var(--chip);
+        color: var(--muted);
+        font-size: 11.5px;
+        white-space: nowrap;
+      }
+      .tag.gives {
+        background: var(--purple-soft);
+        color: var(--purple);
+        font-weight: 600;
+      }
+      .progress {
+        flex: 1 1 120px;
+        display: flex;
+        height: 6px;
+        border-radius: 3px;
+        background: var(--chip);
+        overflow: hidden;
+        min-width: 90px;
+      }
+      .progress > span {
+        height: 100%;
+        transition: width 0.35s ease;
+      }
+      .progress .p-ok {
+        background: var(--ok);
+      }
+      .progress .p-run {
+        background: repeating-linear-gradient(
+          -45deg,
+          var(--accent) 0 5px,
+          color-mix(in srgb, var(--accent) 60%, transparent) 5px 10px
+        );
+        background-size: 14px 14px;
+        animation: stripes 0.6s linear infinite var(--t, 0s);
+      }
+      .progress .p-fail {
+        background: var(--danger);
+      }
+      .card .tools {
+        position: absolute;
+        top: 8px;
+        right: 8px;
+        display: flex;
+        gap: 1px;
+        padding: 2px;
+        border-radius: 10px;
+        background: var(--panel);
+        opacity: 0;
+        transition: opacity 0.15s;
+      }
+      .card:hover .tools,
+      .card.selected .tools,
+      .card:focus-within .tools {
+        opacity: 1;
+      }
+      .card .grip {
+        position: absolute;
+        left: -24px;
+        top: 50%;
+        margin-top: -11px;
+        width: 18px;
+        height: 22px;
+        display: grid;
+        place-items: center;
+        color: var(--faint);
+        cursor: grab;
+        opacity: 0;
+        transition: opacity 0.15s;
+      }
+      .card:hover .grip {
+        opacity: 1;
+      }
+
+      /* a new block, typed in place */
+      .card.draft {
+        cursor: default;
+        grid-template-columns: 1fr;
+        border-color: var(--accent);
+        box-shadow:
+          0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent),
+          var(--shadow-lift);
+      }
+      .draft .where {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 12.5px;
+        font-weight: 600;
+      }
+      .draft.each .where {
+        color: var(--accent);
+      }
+      .draft.once .where {
+        color: var(--purple);
+      }
+      .draft .row2 {
+        display: grid;
+        grid-template-columns: 1fr 1.6fr;
+        gap: 8px;
+        margin-top: 10px;
+      }
+      .draft .row2 label {
+        display: block;
+        font-size: 11.5px;
+        color: var(--muted);
+        margin-bottom: 3px;
+      }
+      .draft .actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 10px;
+      }
+      .draft .hint {
+        margin-left: auto;
+        font-size: 11.5px;
+        color: var(--faint);
+      }
+      .draft .err {
+        font-size: 12px;
+        color: var(--danger);
+        margin-top: 6px;
+      }
+      .draft .err:empty {
+        display: none;
+      }
+      .field-input {
+        width: 100%;
+        height: 34px;
+        padding: 0 10px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: var(--panel-2);
+      }
+      textarea.field-input {
+        height: auto;
+        padding: 8px 10px;
+        resize: vertical;
+        line-height: 1.5;
+      }
+      select.field-input {
+        padding: 0 8px;
+      }
+      .field-input:focus {
+        outline: none;
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+      }
+      .field-input:disabled {
+        opacity: 0.7;
+      }
+      .field-input.mono {
+        font-size: 12.5px;
+      }
+      kbd {
+        font-family: inherit;
+        font-size: 11px;
+        padding: 1px 5px;
+        border-radius: 4px;
+        border: 1px solid var(--line);
+        border-bottom-width: 2px;
+        background: var(--panel);
+      }
+
+      /* switch */
+      .switch {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        cursor: pointer;
+      }
+      .switch input {
+        position: absolute;
+        opacity: 0;
+        pointer-events: none;
+      }
+      .switch .track {
+        flex: none;
+        width: 34px;
+        height: 20px;
+        border-radius: 999px;
+        background: var(--line-strong);
+        position: relative;
+        transition: background 0.15s;
+        margin-top: 1px;
+      }
+      .switch .track::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: #fff;
+        transition: transform 0.15s;
+        box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
+      }
+      .switch input:checked + .track {
+        background: var(--purple);
+      }
+      .switch input:checked + .track::after {
+        transform: translateX(14px);
+      }
+      .switch input:focus-visible + .track {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      .switch b {
+        display: block;
+        font-weight: 600;
+        font-size: 13px;
+      }
+      .switch small {
+        display: block;
+        color: var(--muted);
+        font-size: 12px;
+        margin-top: 1px;
+      }
+
+      /* the panel on the right */
       #inspector {
         flex: none;
-        width: clamp(380px, 36%, 520px);
-        border-inline-start: 1px solid var(--line);
+        width: 0;
+        overflow: hidden;
+        transition: width 0.2s ease;
         background: var(--panel);
-        overflow: auto;
-        padding: 16px 18px 30px;
-        scrollbar-width: none;
+        border-left: 1px solid transparent;
       }
-      #inspector h2 {
-        margin: 0;
-        font-size: 16px;
+      #inspector.open {
+        width: 410px;
+        border-left-color: var(--line);
+      }
+      #inspector .in {
+        width: 410px;
+        height: 100%;
+        overflow: auto;
+        padding: 18px 20px 40px;
       }
       .ins-head {
         display: flex;
         align-items: center;
-        gap: 8px;
-        margin-bottom: 6px;
+        gap: 12px;
       }
-      .ins-head .grow {
+      .ins-head .tile {
+        width: 42px;
+        height: 42px;
+        flex: none;
+      }
+      .ins-head.each .tile {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .ins-head.once .tile {
+        background: var(--purple-soft);
+        color: var(--purple);
+      }
+      .ins-head input {
         flex: 1;
+        min-width: 0;
+        font-size: 17px;
+        font-weight: 650;
+        border: 1px solid transparent;
+        background: none;
+        border-radius: 8px;
+        padding: 4px 6px;
+        margin-left: -6px;
       }
-      .field {
-        margin-top: 12px;
+      .ins-head input:hover:not(:disabled) {
+        border-color: var(--line);
       }
-      .field > label {
-        display: block;
+      .ins-head input:focus {
+        outline: none;
+        border-color: var(--accent);
+      }
+      .ins-where {
+        color: var(--muted);
         font-size: 12.5px;
-        font-weight: 600;
-        margin-bottom: 4px;
+        margin: 4px 0 0 54px;
       }
-      .field .help {
+      .sect {
+        margin-top: 20px;
+      }
+      .label {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        font-weight: 650;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        margin-bottom: 7px;
+      }
+      .help {
         font-size: 12px;
         color: var(--muted);
-        margin-top: 3px;
+        margin-top: 6px;
+        line-height: 1.5;
       }
-      .field .inline {
+      .help code {
+        font-size: 11.5px;
+        background: var(--chip);
+        padding: 0 4px;
+        border-radius: 4px;
+      }
+      .twocol {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+      }
+      .seg.wide {
         display: flex;
-        gap: 8px;
-        align-items: center;
       }
-      .field .inline input[type="number"] {
-        width: 90px;
+      .seg.wide button {
+        flex: 1;
+        justify-content: center;
+        height: 34px;
       }
       details.more {
-        margin-top: 14px;
+        margin-top: 20px;
         border-top: 1px solid var(--line);
-        padding-top: 8px;
+        padding-top: 12px;
       }
       details.more summary {
         cursor: pointer;
         color: var(--muted);
         font-size: 13px;
+        list-style: none;
+        display: flex;
+        align-items: center;
+        gap: 6px;
       }
-      pre.log {
-        background: var(--bg);
-        border: 1px solid var(--line);
-        border-radius: 8px;
-        padding: 8px 10px;
-        font-size: 12px;
+      details.more summary::-webkit-details-marker {
+        display: none;
+      }
+      details.more summary .ic {
+        transition: transform 0.15s;
+        transform: rotate(-90deg);
+      }
+      details.more[open] summary .ic {
+        transform: none;
+      }
+      .term {
+        margin-top: 10px;
+        background: var(--term-bg);
+        color: var(--term-text);
+        border-radius: 12px;
+        padding: 12px 14px;
+        font:
+          12px/1.6 ui-monospace,
+          "Cascadia Code",
+          "DejaVu Sans Mono",
+          monospace;
+        min-height: 110px;
         white-space: pre-wrap;
-        min-height: 90px;
-        margin: 8px 0 0;
+        word-break: break-all;
       }
-      .result {
-        margin-top: 8px;
-        font-size: 13px;
+      .term .pr {
+        color: #5fd0e0;
       }
-      .result.ok {
-        color: var(--ok);
+      .term .dim {
+        color: #7d8696;
+      }
+      .term .good {
+        color: #57d996;
+      }
+      .term .cursor {
+        display: inline-block;
+        width: 7px;
+        height: 14px;
+        background: var(--term-text);
+        vertical-align: -2px;
+        animation: blink 1s steps(1) infinite;
+      }
+      .danger-zone {
+        margin-top: 24px;
+        padding-top: 14px;
+        border-top: 1px solid var(--line);
       }
 
-      .toast {
-        position: sticky;
-        bottom: 12px;
-        margin-top: 16px;
-        width: fit-content;
+      /* toast and the mockup's own switch */
+      #toast {
+        position: fixed;
+        left: 50%;
+        bottom: 22px;
+        transform: translate(-50%, 20px);
+        opacity: 0;
+        pointer-events: none;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 9px 10px 9px 14px;
+        border-radius: 12px;
         background: var(--text);
         color: var(--bg);
-        border-radius: 10px;
-        padding: 8px 12px;
-        display: flex;
-        gap: 10px;
-        align-items: center;
+        box-shadow: var(--shadow-lift);
+        transition: all 0.2s;
         font-size: 13px;
+        z-index: 10;
+        max-width: calc(100vw - 32px);
       }
-      .toast button {
-        background: none;
-        border-color: color-mix(in srgb, var(--bg) 40%, transparent);
+      #toast.show {
+        opacity: 1;
+        transform: translate(-50%, 0);
+        pointer-events: auto;
+      }
+      #toast button {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        border: none;
+        border-radius: 8px;
+        padding: 4px 9px;
+        background: color-mix(in srgb, var(--bg) 18%, transparent);
         color: var(--bg);
-        padding: 2px 9px;
+        cursor: pointer;
+        font-weight: 600;
       }
-      .hintbar {
-        margin-top: 26px;
-        font-size: 12.5px;
-        color: var(--muted);
-        border-top: 1px solid var(--line);
-        padding-top: 10px;
-      }
-      kbd {
-        font-family: inherit;
-        font-size: 11.5px;
+      .mock {
+        position: fixed;
+        left: 16px;
+        bottom: 16px;
+        z-index: 5;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 7px 8px 7px 12px;
+        border-radius: 12px;
+        background: var(--panel);
         border: 1px solid var(--line);
-        border-bottom-width: 2px;
-        border-radius: 4px;
-        padding: 0 5px;
+        box-shadow: var(--shadow);
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .mock .lbl {
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        font-size: 10.5px;
+        color: var(--purple);
+      }
+      .mock .seg button {
+        height: 24px;
+        font-size: 12px;
+        padding: 0 9px;
+      }
+
+      body.locked .gap .plus,
+      body.locked .gap .plus-label,
+      body.locked .tools,
+      body.locked .grip,
+      body.running .gap .plus,
+      body.running .gap .plus-label,
+      body.running .tools,
+      body.running .grip {
+        display: none;
+      }
+
+      @keyframes flow {
+        0% {
+          top: -4px;
+          opacity: 0;
+        }
+        15% {
+          opacity: 1;
+        }
+        80% {
+          opacity: 1;
+        }
+        100% {
+          top: calc(100% - 8px);
+          opacity: 0;
+        }
+      }
+      @keyframes pulse {
+        50% {
+          opacity: 0.35;
+        }
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      @keyframes stripes {
+        to {
+          background-position: 14px 0;
+        }
+      }
+      @keyframes blink {
+        50% {
+          opacity: 0;
+        }
+      }
+      @keyframes glow {
+        50% {
+          box-shadow:
+            0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent),
+            var(--shadow-lift);
+        }
+      }
+      @keyframes flash {
+        from {
+          box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 35%, transparent);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+      @media (max-width: 860px) {
+        #inspector.open {
+          position: fixed;
+          right: 0;
+          top: 56px;
+          bottom: 0;
+          z-index: 8;
+          box-shadow: var(--shadow-lift);
+          width: min(410px, 100vw);
+        }
+        .saved .long,
+        .brand .name,
+        .mock > span:last-child {
+          display: none;
+        }
       }
     </style>
   </head>
   <body>
-    <div class="titlebar"><b>Workflow</b><span>0.1.0</span></div>
+    <header class="bar">
+      <div class="brand"><span class="logo" id="logo"></span><span class="name">Workflow</span></div>
+      <span class="sep"></span>
+      <button class="btn ghost project" id="project"></button>
+      <span class="spacer"></span>
+      <span class="saved" id="saved"></span>
+      <div class="seg" id="mode"></div>
+      <button class="btn" id="schedule"></button>
+      <button class="btn primary" id="start"></button>
+    </header>
     <main>
-      <div id="content">
-        <div class="head">
-          <h1>podcast-notes ▾</h1>
-          <button class="primary">▶ Start</button>
-          <button
-            id="lock"
-            class="toggle"
-            title="Editing: add, change, move and delete blocks. Locked: only run."
-          >
-            ✎ Editing
-          </button>
-          <span class="saved" id="saved">New, empty workflow</span>
-        </div>
-
-        <div class="rowlabel">Source · how new items are found (optional)</div>
-        <div class="lane" id="lane-source"></div>
-
-        <div class="rowlabel">Steps · each item goes through them in order</div>
-        <div class="lane" id="lane-steps"></div>
-
-        <div class="rowlabel">Once at the end · after a run, for all items together</div>
-        <div class="lane" id="lane-end"></div>
-
-        <div id="toast"></div>
-        <p class="hintbar">
-          Mockup: try <b>＋ Add a step</b>, type a name and a command, <kbd>Enter</kbd>. Click a block to open
-          all its fields on the right. Drag a block by <b>⠿</b> to reorder. <b>✕</b> deletes (with undo),
-          <b>▶</b> tries it on one item. Nothing really runs or saves here.
-        </p>
-      </div>
-      <aside id="inspector" hidden></aside>
+      <div id="canvas"><div id="flow"></div></div>
+      <aside id="inspector"><div class="in" id="ins"></div></aside>
     </main>
+    <div class="mock">
+      <span class="lbl">MOCKUP</span>
+      <div class="seg" id="demo"></div>
+      <span>nothing runs or saves</span>
+    </div>
+    <div id="toast" role="status"></div>
 
     <script>
-      // Mockup state: three rows of blocks. In the app this is workflow.json, rewritten on every change.
-      const rows = { source: [], steps: [], end: [] };
-      let editing = null; // { row, i } of a block open for its name and command, right in the diagram
-      let selected = null; // { row, i } of the block shown in the inspector
-      let locked = false;
-      let undo = null;
-      let drag = null;
-      let tried = new Map(); // block → { state, log }
-
-      const $ = (s) => document.querySelector(s);
+      // Icons, drawn on a 24×24 grid with a 2px stroke.
+      const ICONS = {
+        plus: '<path d="M12 5v14M5 12h14"/>',
+        play: '<path d="M7.5 5.2v13.6a.8.8 0 0 0 1.2.7l10.8-6.8a.8.8 0 0 0 0-1.4L8.7 4.5a.8.8 0 0 0-1.2.7z" fill="currentColor"/>',
+        stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor"/>',
+        trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4.5h6V7"/>',
+        grip: '<g fill="currentColor" stroke="none"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></g>',
+        pencil: '<path d="M4 20h4L19.3 8.7a2.1 2.1 0 0 0-3-3L5 17v3zM14.5 7.5l2 2"/>',
+        lock: '<rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+        repeat:
+          '<path d="M17 2.5l3.5 3.5L17 9.5"/><path d="M3.5 11.5V10a4 4 0 0 1 4-4h13"/><path d="M7 21.5L3.5 18 7 14.5"/><path d="M20.5 12.5V14a4 4 0 0 1-4 4h-13"/>',
+        once: '<circle cx="12" cy="12" r="8.5"/><path d="M10.5 9.5L12.5 8v8.5"/>',
+        inbox:
+          '<path d="M21.5 12.5h-5.5l-2 3h-4l-2-3H2.5"/><path d="M5.6 5.2L2.5 12.5V18a2 2 0 0 0 2 2h15a2 2 0 0 0 2-2v-5.5l-3.1-7.3A2 2 0 0 0 16.6 4H7.4a2 2 0 0 0-1.8 1.2z"/>',
+        zap: '<path d="M13 2.5L4.5 13.5H12l-1 8 8.5-11H12z"/>',
+        flag: '<path d="M5 21.5V4"/><path d="M5 4.5h12.5l-2.5 4 2.5 4H5"/>',
+        check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+        checkc: '<circle cx="12" cy="12" r="9"/><path d="M8 12.3l2.7 2.7L16 9.5"/>',
+        x: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+        clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/>',
+        bell: '<path d="M6 9a6 6 0 0 1 12 0c0 6.5 2.5 8.5 2.5 8.5h-17S6 15.5 6 9z"/><path d="M10.2 20.5a2 2 0 0 0 3.6 0"/>',
+        terminal:
+          '<rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M7 9.5l3 2.5-3 2.5M12.5 15h4.5"/>',
+        undo: '<path d="M9 14.5L4 9.5l5-5"/><path d="M4 9.5h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+        folder:
+          '<path d="M3 7.5a2.5 2.5 0 0 1 2.5-2.5H9l2.2 2.2h7.3A2.5 2.5 0 0 1 21 9.7v7.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/>',
+        chevron: '<path d="M6.5 9.5l5.5 5.5 5.5-5.5"/>',
+        file: '<path d="M14 3H7.5A2.5 2.5 0 0 0 5 5.5v13A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5V8z"/><path d="M14 3v5h5"/>',
+        alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16.2v.3"/>',
+        logo: '<rect x="3" y="3" width="7.5" height="7.5" rx="2.2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2.2"/><path d="M10.5 6.8h3.2a3.5 3.5 0 0 1 3.5 3.5v3.2"/>',
+      };
+      function icon(name, cls = "") {
+        const s = document.createElement("span");
+        s.className = `ic ${cls}`;
+        s.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+        return s;
+      }
       function h(tag, attrs = {}, ...kids) {
         const e = document.createElement(tag);
         for (const [k, v] of Object.entries(attrs)) {
+          if (v === false || v == null) continue;
           if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+          else if (k === "value") e.value = v;
           else if (v === true) e.setAttribute(k, "");
-          else if (v !== false && v != null) e.setAttribute(k, v);
+          else e.setAttribute(k, v);
         }
-        for (const k of kids.flat()) if (k != null && k !== false) e.append(k);
+        for (const k of kids.flat(Infinity)) if (k != null && k !== false) e.append(k);
         return e;
       }
-      function saved(what) {
-        const s = $("#saved");
-        s.textContent = `workflow.json saved · ${what}`;
-        s.classList.add("flash");
-        setTimeout(() => s.classList.remove("flash"), 900);
+      const $ = (s) => document.querySelector(s);
+      let uid = 0;
+      const block = (o) => ({
+        id: ++uid,
+        name: "",
+        cmd: "",
+        done: "",
+        atATime: "",
+        retryFrom: "",
+        about: "",
+        gives: false,
+        auto: true,
+        ...o,
+      });
+
+      // The example: what the window would show for a small podcast project, part way through.
+      function example() {
+        return {
+          name: "podcast-notes",
+          before: [
+            block({
+              name: "Update yt-dlp",
+              cmd: "uv tool upgrade yt-dlp",
+              last: { text: "Up to date", when: "2 min ago" },
+            }),
+            block({
+              name: "New episodes",
+              cmd: "node find.ts",
+              gives: true,
+              about: "Lists the channel's newest videos and prints the ones not saved yet.",
+              last: { text: "3 new", when: "2 min ago" },
+            }),
+          ],
+          each: [
+            block({
+              name: "Download",
+              cmd: "yt-dlp -x -o 'audio/{id}.%(ext)s' {id}",
+              done: "audio/{id}.mp3",
+              prog: { done: 3 },
+            }),
+            block({
+              name: "Transcribe",
+              cmd: "whisper audio/{id}.mp3 -o text/",
+              done: "text/{id}.txt",
+              atATime: "1",
+              prog: { done: 2, working: 1 },
+            }),
+            block({
+              name: "Summarise",
+              cmd: "claude -p < text/{id}.txt > notes/{id}.md",
+              done: "notes/{id}.md",
+              retryFrom: "Transcribe",
+              prog: { done: 1, failed: 1 },
+            }),
+          ],
+          after: [
+            block({ name: "Build site", cmd: "pnpm build", last: { text: "212 pages", when: "yesterday" } }),
+            block({ name: "Publish", cmd: "pnpm deploy", last: { text: "Published", when: "yesterday" } }),
+          ],
+          items: ["ep-101", "ep-102", "ep-103"],
+          itemState: { "ep-101": "done", "ep-102": "failed", "ep-103": "working" },
+        };
+      }
+      const empty = () => ({
+        name: "new-project",
+        before: [],
+        each: [],
+        after: [],
+        items: [],
+        itemState: {},
+      });
+
+      let wf = example();
+      const ui = {
+        demo: "example",
+        locked: false,
+        selected: null,
+        adding: null,
+        drag: null,
+        run: null,
+        flash: null,
+        tries: new Map(),
+        toastTimer: 0,
+      };
+      const LISTS = ["before", "each", "after"];
+      const editable = () => !ui.locked && !ui.run;
+      function locate(b) {
+        for (const list of LISTS) {
+          const i = wf[list].indexOf(b);
+          if (i >= 0) return { list, i };
+        }
+        return null;
       }
 
-      const PLACE = {
-        source: { name: "New files", cmd: "ls audio/*.mp3" },
-        steps: { name: "Transcribe", cmd: "whisper audio/{id}.mp3 -o text/{id}.txt" },
-        end: { name: "Build", cmd: "pnpm build" },
-      };
+      // ---- saving and messages (pretend) ----
+      let saveTimer = 0;
+      function saved() {
+        const s = $("#saved");
+        s.className = "saved saving";
+        s.replaceChildren(icon("clock", "sm"), h("span", {}, "Saving…"));
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(drawSaved, 450);
+      }
+      function drawSaved() {
+        $("#saved").className = "saved";
+        $("#saved").replaceChildren(
+          icon("check", "sm"),
+          h("span", {}, "Saved"),
+          h("span", { class: "long" }, "to workflow.json"),
+        );
+      }
+      function toast(ic, text, action) {
+        const t = $("#toast");
+        t.replaceChildren(
+          icon(ic, "sm"),
+          h("span", {}, text),
+          action
+            ? h("button", { onclick: () => (action.fn(), hideToast()) }, icon("undo", "sm"), action.label)
+            : null,
+        );
+        t.classList.add("show");
+        clearTimeout(ui.toastTimer);
+        ui.toastTimer = setTimeout(hideToast, action ? 6000 : 3500);
+      }
+      const hideToast = () => $("#toast").classList.remove("show");
 
-      function startAdd(row) {
-        rows[row].push({ name: "", cmd: "", isNew: true, done: "", atATime: "", retryFrom: "", about: "" });
-        editing = { row, i: rows[row].length - 1 };
-        selected = null;
+      // ---- the pretend run, so the flow can be seen moving ----
+      const D = 3; // ticks an item spends at a step
+      const STAG = 3; // ticks between two items starting (one item per step at a time)
+      function sim() {
+        const r = ui.run;
+        if (!r) return null;
+        const B = wf.before.length * 2;
+        const N = wf.items.length;
+        const S = wf.each.length;
+        const Tend = B + (S && N ? STAG * (N - 1) + D * S : 0);
+        return { t: r.t, B, N, S, Tend, total: Tend + wf.after.length * 2 };
+      }
+      function onceState(b) {
+        const s = sim();
+        const l = locate(b);
+        const from = l.list === "before" ? l.i * 2 : s.Tend + l.i * 2;
+        return s.t < from ? "waiting" : s.t < from + 2 ? "working" : "done";
+      }
+      function itemAt(n) {
+        const s = sim();
+        const p = s.t - s.B - STAG * n;
+        return p < 0 ? -1 : Math.floor(p / D);
+      }
+      function progressOf(b) {
+        const N = wf.items.length;
+        if (!ui.run) return { done: 0, working: 0, failed: 0, ...(b.prog ?? {}), total: N, here: null };
+        const idx = locate(b).i;
+        let done = 0;
+        let working = 0;
+        let here = null;
+        for (let n = 0; n < N; n++) {
+          const p = itemAt(n);
+          if (p > idx) done++;
+          else if (p === idx) {
+            working++;
+            here = wf.items[n];
+          }
+        }
+        return { done, working, failed: 0, total: N, here };
+      }
+      function itemState(n) {
+        if (!ui.run) return wf.itemState[wf.items[n]] ?? "waiting";
+        const p = itemAt(n);
+        return p < 0 ? "waiting" : p >= wf.each.length ? "done" : "working";
+      }
+      function start() {
+        if (ui.run) return stop("Stopped");
+        if (!wf.before.length && !wf.each.length && !wf.after.length)
+          return toast("alert", "Add a block first");
+        if (!wf.items.length && wf.before.some((b) => b.gives)) wf.items = ["ep-101", "ep-102", "ep-103"];
+        wf.itemState = {};
+        for (const b of wf.each) b.prog = null;
+        ui.selected = null;
+        ui.adding = null;
+        ui.run = { t: 0, timer: setInterval(tick, 420) };
+        draw();
+      }
+      function tick() {
+        ui.run.t++;
+        if (ui.run.t > sim().total) return finish();
+        drawFlow();
+      }
+      function stop(msg) {
+        clearInterval(ui.run.timer);
+        ui.run = null;
+        toast("stop", msg);
+        draw();
+      }
+      function finish() {
+        const N = wf.items.length;
+        for (const b of [...wf.before, ...wf.after])
+          b.last = { text: b.gives ? `${N} new` : "Done", when: "just now" };
+        for (const b of wf.each) b.prog = { done: N };
+        for (const it of wf.items) wf.itemState[it] = "done";
+        clearInterval(ui.run.timer);
+        ui.run = null;
+        const ends = wf.after.map((b) => b.name).join(" and ");
+        toast(
+          "checkc",
+          N && wf.each.length
+            ? `Run finished: ${N} items through ${wf.each.length} steps${ends ? `, then ${ends}` : ""}`
+            : "Run finished",
+        );
         draw();
       }
 
-      function editBox(row, b, i) {
-        const name = h("input", { value: b.name, placeholder: PLACE[row].name, "aria-label": "Name" });
-        const cmd = h("input", {
-          class: "mono",
-          value: b.cmd,
-          placeholder: PLACE[row].cmd,
-          "aria-label": "Command",
+      // ---- changes ----
+      function startAdd(list, i) {
+        if (!editable()) return;
+        ui.adding = { list, i };
+        ui.selected = null;
+        draw();
+      }
+      function commitAdd(list, i, name, cmd, gives) {
+        const b = block({ name, cmd, gives: list === "before" && gives });
+        wf[list].splice(i, 0, b);
+        ui.adding = null;
+        ui.selected = b;
+        ui.flash = b;
+        saved();
+        draw();
+      }
+      function remove(b) {
+        const l = locate(b);
+        wf[l.list].splice(l.i, 1);
+        if (ui.selected === b) ui.selected = null;
+        saved();
+        draw();
+        toast("trash", `Deleted ${b.name}`, {
+          label: "Undo",
+          fn: () => {
+            wf[l.list].splice(l.i, 0, b);
+            ui.flash = b;
+            saved();
+            draw();
+          },
         });
+      }
+      function moveTo(b, list, i) {
+        const from = locate(b);
+        if (b.gives && list !== "before") return;
+        wf[from.list].splice(from.i, 1);
+        if (from.list === list && from.i < i) i--;
+        wf[list].splice(i, 0, b);
+        saved();
+        if ((from.list === "each") !== (list === "each")) {
+          b.prog = null;
+          toast(
+            list === "each" ? "repeat" : "once",
+            list === "each"
+              ? `${b.name} now runs for each item`
+              : `${b.name} now runs once per run, ${list === "before" ? "before" : "after"} the items`,
+          );
+        }
+        ui.flash = b;
+        draw();
+      }
+      function setKind(b, kind) {
+        const l = locate(b);
+        if ((kind === "each") === (l.list === "each")) return;
+        if (kind === "each") moveTo(b, "each", l.list === "before" ? 0 : wf.each.length);
+        else if (l.i === 0 && wf.each.length > 1) moveTo(b, "before", wf.before.length);
+        else moveTo(b, "after", 0);
+      }
+      function tryIt(b) {
+        const l = locate(b);
+        const ex = "ep-101";
+        const cmd = l.list === "each" ? b.cmd.replaceAll("{id}", ex) : b.cmd;
+        const lines = b.gives
+          ? [
+              ["ep-104\tBuilding in public", ""],
+              ["ep-105\tSmall tools", ""],
+              ["2 new items", "good"],
+            ]
+          : l.list === "each"
+            ? [
+                [`working on ${ex}…`, "dim"],
+                [b.done ? `wrote ${b.done.replaceAll("{id}", ex)}` : "finished", ""],
+                ["exit 0 · 1.4 s", "good"],
+              ]
+            : [
+                ["working…", "dim"],
+                ["exit 0 · 0.8 s", "good"],
+              ];
+        const t = { cmd, lines: [], done: false };
+        ui.tries.set(b, t);
+        drawInspector();
+        lines.forEach((line, k) =>
+          setTimeout(
+            () => {
+              t.lines.push(line);
+              if (k === lines.length - 1) t.done = true;
+              if (ui.selected === b) drawInspector();
+            },
+            450 * (k + 1),
+          ),
+        );
+      }
+
+      // ---- drawing ----
+      function draw() {
+        document.body.classList.toggle("locked", ui.locked);
+        document.body.classList.toggle("running", !!ui.run);
+        drawBar();
+        drawFlow();
+        drawInspector();
+      }
+
+      function drawBar() {
+        $("#logo").replaceChildren(icon("logo"));
+        $("#project").replaceChildren(icon("folder"), wf.name, icon("chevron", "sm"));
+        $("#mode").replaceChildren(
+          h(
+            "button",
+            {
+              class: !ui.locked ? "on" : "",
+              title: "Add, change, move and delete blocks",
+              onclick: () => ((ui.locked = false), draw()),
+            },
+            icon("pencil", "sm"),
+            "Edit",
+          ),
+          h(
+            "button",
+            {
+              class: ui.locked ? "on" : "",
+              title: "Only run: no changes by mistake",
+              onclick: () => ((ui.locked = true), (ui.adding = null), draw()),
+            },
+            icon("lock", "sm"),
+            "Locked",
+          ),
+        );
+        $("#schedule").replaceChildren(icon("clock"), "Daily 23:30");
+        $("#start").replaceChildren(icon(ui.run ? "stop" : "play"), ui.run ? "Stop" : "Start");
+        $("#demo").replaceChildren(
+          ...["example", "empty"].map((d) =>
+            h(
+              "button",
+              { class: ui.demo === d ? "on" : "", onclick: () => setDemo(d) },
+              d === "example" ? "Example" : "Empty",
+            ),
+          ),
+        );
+      }
+
+      function drawFlow() {
+        const f = $("#flow");
+        // redrawn at every tick of the pretend run: animations follow one clock, so they don't restart
+        f.style.setProperty("--t", `${-performance.now() / 1000}s`);
+        f.replaceChildren();
+        f.append(
+          ui.run
+            ? h(
+                "div",
+                { class: "pill live" },
+                h("span", { class: "pulse" }),
+                h("b", {}, "Running"),
+                h("span", { class: "dotsep" }),
+                "started by you just now",
+              )
+            : h(
+                "div",
+                { class: "pill" },
+                icon("play", "sm"),
+                h("b", {}, "Each run starts here"),
+                h("span", { class: "dotsep" }),
+                "Start, or daily at 23:30",
+              ),
+        );
+        seq(f, "before");
+        f.append(loop());
+        seq(f, "after");
+        f.append(
+          h(
+            "div",
+            { class: "pill" },
+            icon("bell", "sm"),
+            h("b", {}, "Run ends"),
+            h("span", { class: "dotsep" }),
+            "a notification says how it went",
+          ),
+        );
+        if (ui.flash) {
+          f.querySelector(`[data-id="${ui.flash.id}"]`)?.classList.add("flash");
+          ui.flash = null;
+        }
+      }
+
+      // a list of blocks with a connector before each and after the last, where new ones go in
+      function seq(parent, list) {
+        const arr = wf[list];
+        if (list === "each" && !arr.length && ui.adding?.list !== "each") {
+          parent.append(gap("each", 0, true));
+          parent.append(
+            editable()
+              ? h(
+                  "button",
+                  { class: "loop-empty", onclick: () => startAdd("each", 0) },
+                  h("strong", {}, icon("plus"), "Add the first step"),
+                  h("span", {}, "Steps here run once for every item: download it, process it, check it."),
+                )
+              : h("div", { class: "loop-empty" }, h("span", {}, "No steps yet")),
+          );
+          parent.append(gap("each", 0, true));
+          return;
+        }
+        for (let i = 0; i <= arr.length; i++) {
+          parent.append(gap(list, i));
+          if (ui.adding && ui.adding.list === list && ui.adding.i === i) {
+            parent.append(draft(list, i));
+            parent.append(gap(list, i, true));
+          }
+          if (i < arr.length) parent.append(card(arr[i], list, i));
+        }
+      }
+
+      function gap(list, i, still = false) {
+        const g = h("div", { class: `gap ${list === "each" ? "inloop" : ""}`, "data-list": list });
+        const s = sim();
+        if (
+          s &&
+          s.t >= s.B &&
+          s.t < s.Tend &&
+          (list === "each" || (list === "before" && i === wf.before.length))
+        )
+          g.append(h("span", { class: "flowdot" }), h("span", { class: "flowdot late" }));
+        if (still || !editable()) return g;
+        const what =
+          list === "each"
+            ? "Add a step for each item"
+            : list === "before"
+              ? "Add a block that runs once, before the items"
+              : "Add a block that runs once, after the items";
+        g.append(
+          h(
+            "button",
+            { class: "plus", title: what, "aria-label": what, onclick: () => startAdd(list, i) },
+            icon("plus"),
+          ),
+        );
+        g.append(h("span", { class: "plus-label" }, list === "each" ? "Add a step" : "Add a once block"));
+        g.addEventListener("dragover", (e) => {
+          if (!ui.drag || (ui.drag.gives && list !== "before")) return;
+          e.preventDefault();
+          g.classList.add("over");
+        });
+        g.addEventListener("dragleave", () => g.classList.remove("over"));
+        g.addEventListener("drop", (e) => {
+          e.preventDefault();
+          g.classList.remove("over");
+          if (ui.drag) moveTo(ui.drag, list, i);
+        });
+        return g;
+      }
+
+      function loop() {
+        const N = wf.items.length;
+        const box = h(
+          "div",
+          { class: "loop" },
+          h(
+            "div",
+            { class: "loop-head" },
+            h("span", { class: "badge" }, icon("repeat")),
+            h(
+              "div",
+              {},
+              h("h3", {}, "For each item"),
+              h("div", { class: "sub" }, N ? `${N} items, one behind the other` : "No items yet"),
+            ),
+            h(
+              "div",
+              { class: "items" },
+              wf.items.map((it, n) => {
+                const st = itemState(n);
+                return h("span", { class: `item ${st}`, title: st }, h("i"), it);
+              }),
+            ),
+          ),
+        );
+        seq(box, "each");
+        return box;
+      }
+
+      function tileFor(b, list, i) {
+        if (list === "each") return h("div", { class: "tile" }, String(i + 1));
+        return h(
+          "div",
+          { class: "tile" },
+          icon(b.gives ? "inbox" : list === "before" ? "zap" : "flag", "lg"),
+        );
+      }
+
+      function card(b, list, i) {
+        const kind = list === "each" ? "each" : "once";
+        const st = ui.run ? (kind === "once" ? onceState(b) : progressOf(b).working ? "working" : "") : "";
+        const el = h(
+          "div",
+          {
+            class: `card ${kind} ${ui.selected === b ? "selected" : ""} ${st === "working" ? "working" : ""}`,
+            tabindex: "0",
+            "data-id": b.id,
+            draggable: editable() ? "true" : false,
+            onclick: (e) => {
+              if (e.target.closest("button")) return;
+              ui.selected = b;
+              ui.adding = null;
+              draw();
+            },
+            onkeydown: (e) => {
+              if (e.key === "Enter") ((ui.selected = b), draw());
+              if ((e.key === "Delete" || e.key === "Backspace") && editable()) remove(b);
+            },
+          },
+          editable() ? h("span", { class: "grip", title: "Drag to move" }, icon("grip", "sm")) : null,
+          tileFor(b, list, i),
+          h(
+            "div",
+            { class: "body" },
+            h(
+              "div",
+              { class: "title" },
+              h("span", { class: "name", title: b.name }, b.name),
+              kind === "each"
+                ? h("span", { class: "kind" }, icon("repeat", "sm"), "each item")
+                : h("span", { class: "kind" }, icon("once", "sm"), "once"),
+            ),
+            h("code", { class: "cmd", title: b.cmd }, b.cmd),
+            h("div", { class: "foot" }, kind === "each" ? eachFoot(b) : onceFoot(b, list, st)),
+          ),
+          h(
+            "div",
+            { class: "tools" },
+            h(
+              "button",
+              {
+                class: "iconbtn",
+                title: list === "each" ? "Try on one item" : "Run it once",
+                onclick: () => ((ui.selected = b), draw(), tryIt(b)),
+              },
+              icon("play", "sm"),
+            ),
+            h(
+              "button",
+              { class: "iconbtn del", title: "Delete", onclick: () => remove(b) },
+              icon("trash", "sm"),
+            ),
+          ),
+        );
+        el.addEventListener("dragstart", (e) => {
+          ui.drag = b;
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", b.name);
+          document.body.classList.add("dragging");
+          document.body.classList.toggle("drag-gives", !!b.gives);
+          requestAnimationFrame(() => el.classList.add("ghost"));
+        });
+        el.addEventListener("dragend", () => {
+          ui.drag = null;
+          el.classList.remove("ghost");
+          document.body.classList.remove("dragging", "drag-gives");
+        });
+        return el;
+      }
+
+      function eachFoot(b) {
+        const p = progressOf(b);
+        if (!p.total) return [h("span", {}, "No items yet"), chips(b)];
+        const w = (n) => `${(100 * n) / p.total}%`;
+        return [
+          h(
+            "div",
+            { class: "progress" },
+            h("span", { class: "p-ok", style: `width:${w(p.done)}` }),
+            h("span", { class: "p-run", style: `width:${w(p.working)}` }),
+            h("span", { class: "p-fail", style: `width:${w(p.failed)}` }),
+          ),
+          h(
+            "span",
+            {},
+            `${p.done} of ${p.total} done`,
+            p.here
+              ? h("span", { class: "here" }, ` · on ${p.here}`)
+              : p.working
+                ? h("span", { class: "here" }, ` · ${p.working} working`)
+                : null,
+            p.failed ? h("span", { class: "bad" }, ` · ${p.failed} failed`) : null,
+          ),
+          chips(b),
+        ];
+      }
+      function chips(b) {
+        return [
+          b.atATime ? h("span", { class: "tag" }, `${b.atATime} at a time`) : null,
+          b.retryFrom ? h("span", { class: "tag" }, `retry from ${b.retryFrom}`) : null,
+        ];
+      }
+      function onceFoot(b, list, st) {
+        const out = [];
+        if (b.gives) out.push(h("span", { class: "tag gives" }, icon("inbox", "sm"), "gives new items"));
+        if (list === "after") out.push(h("span", { class: "tag" }, b.auto ? "Auto" : "Only when asked"));
+        if (st === "working") out.push(h("span", { class: "here" }, "running…"));
+        else if (st === "waiting") out.push(h("span", {}, list === "after" ? "after the items" : "waiting"));
+        else if (st === "done") out.push(h("span", { class: "ok" }, icon("check", "sm"), "done"));
+        else if (b.last)
+          out.push(
+            h("span", { class: "ok" }, icon("check", "sm"), b.last.text),
+            h("span", {}, `· ${b.last.when}`),
+          );
+        else out.push(h("span", {}, "Not run yet"));
+        return out;
+      }
+
+      function draft(list, i) {
+        const kind = list === "each" ? "each" : "once";
+        const ph = {
+          each: ["Transcribe", "whisper audio/{id}.mp3 -o text/"],
+          before: ["New episodes", "node find.ts"],
+          after: ["Publish", "pnpm deploy"],
+        }[list];
+        const name = h("input", { class: "field-input", placeholder: ph[0], "aria-label": "Name" });
+        const cmd = h("input", { class: "field-input mono", placeholder: ph[1], "aria-label": "Command" });
+        const gives = h("input", { type: "checkbox" });
         const err = h("div", { class: "err" });
-        const finish = () => {
+        const ok = () => {
           if (!name.value.trim()) return ((err.textContent = "Give it a name"), name.focus());
           if (!cmd.value.trim()) return ((err.textContent = "Add the command it runs"), cmd.focus());
-          b.name = name.value.trim();
-          b.cmd = cmd.value.trim();
-          saved(`${b.isNew ? "added" : "changed"} ${b.name}`);
-          delete b.isNew;
-          editing = null;
-          draw();
+          commitAdd(list, i, name.value.trim(), cmd.value.trim(), gives.checked);
         };
-        const cancel = () => {
-          if (b.isNew) rows[row].splice(i, 1);
-          editing = null;
-          draw();
-        };
+        const cancel = () => ((ui.adding = null), draw());
         for (const f of [name, cmd]) {
           f.addEventListener("keydown", (e) => {
-            if (e.key === "Enter") finish();
+            if (e.key === "Enter") ok();
             if (e.key === "Escape") cancel();
           });
           f.addEventListener("input", () => (err.textContent = ""));
         }
-        queueMicrotask(() => (b.name ? cmd : name).focus());
+        requestAnimationFrame(() => name.focus());
+        const where =
+          list === "each"
+            ? [icon("repeat", "sm"), "New step · runs for each item"]
+            : [
+                icon("once", "sm"),
+                `New block · runs once, ${list === "before" ? "before" : "after"} the items`,
+              ];
         return h(
           "div",
-          { class: "box editing" },
-          h("label", {}, "Name"),
-          name,
-          h("label", {}, row === "source" ? "Command that prints new ids" : "Command ({id} = the item)"),
-          cmd,
-          h("div", { class: "err" }, err),
+          { class: `card draft ${kind}` },
+          h("div", { class: "where" }, where),
+          h(
+            "div",
+            { class: "row2" },
+            h("div", {}, h("label", {}, "Name"), name),
+            h("div", {}, h("label", {}, list === "each" ? "Command · {id} is the item" : "Command"), cmd),
+          ),
+          list === "before"
+            ? h(
+                "label",
+                { class: "switch", style: "margin-top:12px" },
+                gives,
+                h("span", { class: "track" }),
+                h(
+                  "span",
+                  {},
+                  h("b", {}, "Its output lines are new items"),
+                  h("small", {}, "One id per line, like a list of new episodes"),
+                ),
+              )
+            : null,
+          err,
           h(
             "div",
             { class: "actions" },
-            h("button", { class: "primary", onclick: finish }, "Done"),
-            h("button", { onclick: cancel }, "Cancel"),
-          ),
-        );
-      }
-
-      function viewBox(row, b, i) {
-        const t = tried.get(b);
-        const isSel = selected && selected.row === row && selected.i === i;
-        const box = h(
-          "div",
-          {
-            class: `box ${row === "source" ? "source" : ""} ${isSel ? "selected" : ""}`,
-            tabindex: "0",
-            onclick: (e) => {
-              if (e.target.closest("button")) return;
-              selected = { row, i };
-              draw();
-            },
-          },
-          h(
-            "div",
-            { class: "top" },
-            row !== "source" ? h("span", { class: "grip", title: "Drag to move" }, "⠿") : null,
-            h("span", { class: "name", title: b.name }, b.name),
+            h("button", { class: "btn primary small", onclick: ok }, icon("check", "sm"), "Add"),
+            h("button", { class: "btn ghost small", onclick: cancel }, "Cancel"),
             h(
               "span",
-              { class: "tools" },
-              h("button", { class: "icon", title: "Try on one item", onclick: () => tryIt(row, i) }, "▶"),
-              h(
-                "button",
-                {
-                  class: "icon",
-                  title: "Edit name and command",
-                  onclick: () => ((editing = { row, i }), draw()),
-                },
-                "✎",
-              ),
-              h("button", { class: "icon", title: "Delete", onclick: () => remove(row, i) }, "✕"),
+              { class: "hint" },
+              h("kbd", {}, "Enter"),
+              " to add · ",
+              h("kbd", {}, "Esc"),
+              " to cancel",
             ),
           ),
-          h("div", { class: "cmd mono" }, b.cmd),
-          h(
-            "div",
-            { class: "facts" },
-            row === "steps" ? h("span", { class: "chip todo" }, "3 to do") : null,
-            b.done ? h("span", { class: "chip" }, `done: ${b.done}`) : null,
-            b.atATime ? h("span", { class: "chip" }, `${b.atATime} at a time`) : null,
-            b.retryFrom ? h("span", { class: "chip" }, `retry from ${b.retryFrom}`) : null,
-            row === "end" ? h("span", { class: "chip" }, "Auto") : null,
-            t?.state === "ok"
-              ? h("span", { class: "chip ok" }, "✓ tried")
-              : t?.state === "running"
-                ? h("span", { class: "chip todo" }, "trying…")
-                : null,
-          ),
-        );
-        if (row !== "source" && !locked) {
-          box.draggable = true;
-          box.addEventListener("dragstart", () => {
-            drag = { row, i };
-            box.classList.add("dragging");
-          });
-          box.addEventListener("dragend", () => box.classList.remove("dragging"));
-          box.addEventListener("dragover", (e) => {
-            if (drag?.row === row) {
-              e.preventDefault();
-              box.classList.add("dropbefore");
-            }
-          });
-          box.addEventListener("dragleave", () => box.classList.remove("dropbefore"));
-          box.addEventListener("drop", (e) => {
-            e.preventDefault();
-            if (drag?.row !== row || drag.i === i) return;
-            const [moved] = rows[row].splice(drag.i, 1);
-            rows[row].splice(i, 0, moved);
-            saved(`moved ${moved.name}`);
-            selected = null;
-            draw();
-          });
-        }
-        return box;
-      }
-
-      function remove(row, i) {
-        const [b] = rows[row].splice(i, 1);
-        undo = { row, i, b };
-        selected = null;
-        saved(`removed ${b.name}`);
-        draw();
-      }
-
-      function tryIt(row, i) {
-        const b = rows[row][i];
-        selected = { row, i };
-        tried.set(b, { state: "running", log: `$ ${b.cmd.replaceAll("{id}", "ep-101")}\n` });
-        draw();
-        const lines =
-          row === "source"
-            ? ["ep-101", "ep-102", "ep-103", "3 items found"]
-            : row === "steps"
-              ? ["working on ep-101…", "wrote the step's file", "exit 0"]
-              : ["working…", "exit 0"];
-        lines.forEach((l, k) =>
-          setTimeout(
-            () => {
-              tried.get(b).log += `${l}\n`;
-              if (k === lines.length - 1) tried.get(b).state = "ok";
-              draw();
-            },
-            500 * (k + 1),
-          ),
         );
       }
 
-      function lane(row, label) {
-        const el = $(`#lane-${row}`);
-        el.replaceChildren();
-        rows[row].forEach((b, i) => {
-          if (i && row !== "source") el.append(h("div", { class: "arrow" }, "→"));
-          el.append(
-            editing && editing.row === row && editing.i === i ? editBox(row, b, i) : viewBox(row, b, i),
-          );
-        });
-        if (row === "source" && rows.source.length) return;
-        const add = h(
-          "button",
-          { class: "add", disabled: editing !== null, onclick: () => startAdd(row) },
-          "＋",
-          label,
-        );
-        el.append(
-          rows[row].length && row !== "source"
-            ? h("div", { class: "addgroup" }, h("div", { class: "arrow" }, "→"), add)
-            : add,
-        );
-      }
-
-      function inspector() {
+      function drawInspector() {
         const ins = $("#inspector");
-        if (!selected || !rows[selected.row][selected.i]) return (ins.hidden = true);
-        const { row, i } = selected;
-        const b = rows[row][i];
-        const t = tried.get(b);
+        const b = ui.selected;
+        const l = b && locate(b);
+        if (!l) return ins.classList.remove("open");
+        ins.classList.add("open");
+        const kind = l.list === "each" ? "each" : "once";
+        const ro = !editable();
         const set = (k) => (e) => {
-          b[k] = e.target.value;
-          saved(`changed ${b.name}`);
-          drawLanes();
+          b[k] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
+          saved();
+          drawFlow();
         };
-        const before = rows.steps.slice(0, i).map((s) => s.name);
-        ins.hidden = false;
-        ins.replaceChildren(
+        const earlier = wf.each.slice(0, l.i).map((s) => s.name);
+        const t = ui.tries.get(b);
+        const where =
+          l.list === "each"
+            ? `Step ${l.i + 1} of ${wf.each.length} in the loop`
+            : l.list === "before"
+              ? `Once per run, before the items${b.gives ? " · gives the items" : ""}`
+              : "Once per run, after the items";
+        $("#ins").replaceChildren(
           ...[
             h(
               "div",
-              { class: "ins-head" },
-              h("h2", {}, b.name),
-              h("span", { class: "grow" }),
-              h("button", { class: "link", onclick: () => ((selected = null), draw()) }, "Close"),
-            ),
-            h(
-              "div",
-              { class: "muted", style: "font-size:12.5px" },
-              row === "source"
-                ? "Source"
-                : row === "steps"
-                  ? `Step ${i + 1} of ${rows.steps.length}`
-                  : "Once at the end",
-            ),
-            h(
-              "div",
-              { class: "field" },
-              h("label", {}, "Name"),
+              { class: `ins-head ${kind}` },
+              tileFor(b, l.list, l.i),
               h("input", {
                 value: b.name,
-                onchange: (e) => ((b.name = e.target.value), saved(`renamed ${b.name}`), draw()),
+                disabled: ro,
+                "aria-label": "Name",
+                oninput: (e) => ((b.name = e.target.value), drawFlow()),
+                onchange: saved,
               }),
+              h(
+                "button",
+                { class: "iconbtn", title: "Close", onclick: () => ((ui.selected = null), draw()) },
+                icon("x"),
+              ),
             ),
+            h("div", { class: "ins-where" }, where),
+
             h(
               "div",
-              { class: "field" },
-              h("label", {}, "Command"),
-              h("input", { class: "mono", value: b.cmd, onchange: set("cmd") }),
+              { class: "sect" },
+              h("div", { class: "label" }, "Runs"),
+              h(
+                "div",
+                { class: "seg wide" },
+                h(
+                  "button",
+                  {
+                    class: kind === "each" ? "on" : "",
+                    disabled: ro || b.gives,
+                    onclick: () => setKind(b, "each"),
+                  },
+                  icon("repeat", "sm"),
+                  "For each item",
+                ),
+                h(
+                  "button",
+                  { class: kind === "once" ? "on" : "", disabled: ro, onclick: () => setKind(b, "once") },
+                  icon("once", "sm"),
+                  "Once per run",
+                ),
+              ),
               h(
                 "div",
                 { class: "help" },
-                "Runs in the project folder. {id} is the item; scripts can also read WORKFLOW_ITEM.",
+                b.gives
+                  ? "It gives the items, so it runs once, before them."
+                  : kind === "each"
+                    ? "Once for every item, inside the loop. Items go through one behind the other."
+                    : "Once in a run, before or after the items. Drag it to the other side to change which.",
               ),
             ),
-            row === "steps"
+
+            l.list === "before"
+              ? h(
+                  "div",
+                  { class: "sect" },
+                  h(
+                    "label",
+                    { class: "switch" },
+                    h("input", {
+                      type: "checkbox",
+                      checked: b.gives,
+                      disabled: ro,
+                      onchange: (e) => (set("gives")(e), drawInspector()),
+                    }),
+                    h("span", { class: "track" }),
+                    h(
+                      "span",
+                      {},
+                      h("b", {}, "Its output lines are new items"),
+                      h(
+                        "small",
+                        {},
+                        "Each line it prints is an id, optionally a tab and a title. New ids go into the loop.",
+                      ),
+                    ),
+                  ),
+                )
+              : null,
+            l.list === "after"
+              ? h(
+                  "div",
+                  { class: "sect" },
+                  h(
+                    "label",
+                    { class: "switch" },
+                    h("input", { type: "checkbox", checked: b.auto, disabled: ro, onchange: set("auto") }),
+                    h("span", { class: "track" }),
+                    h(
+                      "span",
+                      {},
+                      h("b", {}, "Auto"),
+                      h(
+                        "small",
+                        {},
+                        "Runs at the end of every run in which items went through. Off: only when you ask for it.",
+                      ),
+                    ),
+                  ),
+                )
+              : null,
+
+            h(
+              "div",
+              { class: "sect" },
+              h("div", { class: "label" }, icon("terminal", "sm"), "Command"),
+              h(
+                "textarea",
+                { class: "field-input mono", rows: 2, disabled: ro, onchange: set("cmd") },
+                b.cmd,
+              ),
+              h(
+                "div",
+                { class: "help" },
+                kind === "each"
+                  ? ["Runs in the project folder. ", h("code", {}, "{id}"), " is the item."]
+                  : b.gives
+                    ? "Runs in the project folder. Print one id per line."
+                    : "Runs in the project folder.",
+              ),
+            ),
+
+            kind === "each"
               ? [
                   h(
                     "div",
-                    { class: "field" },
-                    h("label", {}, "Done when this file exists"),
+                    { class: "sect" },
+                    h("div", { class: "label" }, icon("file", "sm"), "Done when this file exists"),
                     h("input", {
-                      class: "mono",
+                      class: "field-input mono",
                       value: b.done,
-                      placeholder: "text/{id}.txt",
+                      placeholder: "notes/{id}.md",
+                      disabled: ro,
                       onchange: set("done"),
                     }),
                     h(
                       "div",
                       { class: "help" },
-                      "Optional. Without it, a step counts as done once it ran without error.",
+                      "Optional. Without one, a step is done once it ran without error.",
                     ),
                   ),
                   h(
                     "div",
-                    { class: "field" },
-                    h("label", {}, "At a time"),
+                    { class: "sect twocol" },
                     h(
                       "div",
-                      { class: "inline" },
+                      {},
+                      h("div", { class: "label" }, "At a time"),
                       h("input", {
+                        class: "field-input",
                         type: "number",
                         min: 1,
                         value: b.atATime,
-                        placeholder: "∞",
+                        placeholder: "No limit",
+                        disabled: ro,
                         onchange: set("atATime"),
                       }),
-                      h("span", { class: "muted" }, "items at this step at once (empty: no limit)"),
+                    ),
+                    h(
+                      "div",
+                      {},
+                      h("div", { class: "label" }, "If it fails, retry from"),
+                      h(
+                        "select",
+                        { class: "field-input", disabled: ro || !earlier.length, onchange: set("retryFrom") },
+                        h("option", { value: "" }, "This step"),
+                        earlier.map((n) => h("option", { value: n, selected: b.retryFrom === n }, n)),
+                      ),
                     ),
                   ),
-                  before.length
-                    ? h(
-                        "div",
-                        { class: "field" },
-                        h("label", {}, "If it fails, retry from"),
-                        h(
-                          "select",
-                          { onchange: set("retryFrom") },
-                          h("option", { value: "" }, "this step"),
-                          before.map((n) => h("option", { value: n, selected: b.retryFrom === n }, n)),
-                        ),
-                      )
-                    : null,
                 ]
               : null,
+
             h(
               "details",
               { class: "more" },
-              h("summary", {}, "More: description, outputs, pause between starts, settings"),
+              h("summary", {}, icon("chevron", "sm"), "Description, outputs to show, pause between starts"),
               h(
                 "div",
-                { class: "field" },
-                h("label", {}, "Description (the ⓘ)"),
-                h("textarea", { rows: 3, onchange: set("about") }, b.about),
+                { class: "sect" },
+                h("div", { class: "label" }, "Description"),
+                h(
+                  "textarea",
+                  {
+                    class: "field-input",
+                    rows: 3,
+                    placeholder: "What it does, shown on the block's info",
+                    disabled: ro,
+                    onchange: set("about"),
+                  },
+                  b.about,
+                ),
               ),
               h(
                 "div",
-                { class: "field" },
-                h("label", {}, "Outputs to show"),
-                h("input", { class: "mono", placeholder: "Transcript = text/{id}.txt" }),
+                { class: "sect" },
+                h("div", { class: "label" }, "Outputs to show"),
+                h("input", { class: "field-input mono", placeholder: "Notes = notes/{id}.md", disabled: ro }),
               ),
             ),
+
             h(
               "div",
-              { class: "field" },
-              h("label", {}, "Try it"),
+              { class: "sect" },
+              h("div", { class: "label" }, icon("play", "sm"), "Try it"),
               h(
                 "button",
-                { onclick: () => tryIt(row, i) },
-                row === "end" ? "▶ Run it once" : "▶ Try on ep-101",
+                { class: "btn small", disabled: !!ui.run, onclick: () => tryIt(b) },
+                icon("play", "sm"),
+                kind === "each" ? "Try on ep-101" : "Run it once",
               ),
-              t ? h("pre", { class: "log mono" }, t.log) : null,
-              t?.state === "ok" ? h("div", { class: "result ok" }, "✓ Worked in 1.5 s") : null,
+              t
+                ? h(
+                    "div",
+                    { class: "term" },
+                    h("span", { class: "pr" }, "$ "),
+                    t.cmd,
+                    "\n",
+                    t.lines.map(([text, cls]) => [h("span", { class: cls }, text), "\n"]),
+                    t.done ? null : h("span", { class: "cursor" }),
+                  )
+                : h(
+                    "div",
+                    { class: "help" },
+                    kind === "each"
+                      ? "Runs this one step on one item and shows what it printed, without starting a run."
+                      : "Runs just this block and shows what it printed.",
+                  ),
             ),
+
+            editable()
+              ? h(
+                  "div",
+                  { class: "danger-zone" },
+                  h(
+                    "button",
+                    { class: "btn danger small", onclick: () => remove(b) },
+                    icon("trash", "sm"),
+                    "Delete this block",
+                  ),
+                )
+              : null,
           ]
-            .flat()
+            .flat(Infinity)
             .filter(Boolean),
         );
       }
 
-      function drawLanes() {
-        document.body.classList.toggle("locked", locked);
-        lane("source", " Add a source");
-        lane("steps", rows.steps.length ? " Add a step" : " Add a step");
-        lane("end", " Add one");
-      }
-
-      function draw() {
-        drawLanes();
-        inspector();
-        const t = $("#toast");
-        t.replaceChildren();
-        if (undo)
-          t.append(
-            h(
-              "div",
-              { class: "toast" },
-              `Removed ${undo.b.name}`,
-              h(
-                "button",
-                {
-                  onclick: () => (
-                    rows[undo.row].splice(undo.i, 0, undo.b),
-                    saved(`put back ${undo.b.name}`),
-                    (undo = null),
-                    draw()
-                  ),
-                },
-                "Undo",
-              ),
-              h("button", { onclick: () => ((undo = null), draw()) }, "✕"),
-            ),
-          );
-      }
-
-      $("#lock").addEventListener("click", () => {
-        locked = !locked;
-        editing = null;
-        $("#lock").textContent = locked ? "🔒 Locked" : "✎ Editing";
+      function setDemo(d) {
+        if (ui.run) {
+          clearInterval(ui.run.timer);
+          ui.run = null;
+        }
+        ui.demo = d;
+        ui.selected = null;
+        ui.adding = null;
+        ui.tries.clear();
+        wf = d === "example" ? example() : empty();
         draw();
+        if (d === "empty") $("#saved").replaceChildren(h("span", {}, "New workflow.json"));
+        else drawSaved();
+      }
+
+      $("#start").addEventListener("click", start);
+      $("#schedule").addEventListener("click", () =>
+        toast("clock", "The schedule settings open here (not part of this mockup)"),
+      );
+      $("#project").addEventListener("click", () =>
+        toast("folder", "The project list opens here (not part of this mockup)"),
+      );
+      $("#canvas").addEventListener("click", (e) => {
+        if ((e.target.id === "canvas" || e.target.id === "flow") && ui.selected) {
+          ui.selected = null;
+          draw();
+        }
       });
       document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && selected && !editing) ((selected = null), draw());
+        if (e.key !== "Escape") return;
+        if (ui.adding) ((ui.adding = null), draw());
+        else if (ui.selected) ((ui.selected = null), draw());
       });
       draw();
+      drawSaved();
     </script>
   </body>
 </html>

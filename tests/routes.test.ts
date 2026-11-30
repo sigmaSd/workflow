@@ -239,3 +239,48 @@ test("api: an action reaches the open windows at once, not at the next poll", as
   expect(decoder.decode(value)).toContain('"level":2');
   ctl.abort();
 });
+
+test("api: blocks changed from the window are saved to workflow.json, and a trusted project stays trusted", async () => {
+  const { dir, call } = setup();
+  const opened = await call("POST", "/api/projects/open", { dir });
+  await call("POST", "/api/projects/trust", { dir, hash: opened?.data.hash });
+  const version = async () => (await call("GET", `/api/state?${qs(dir)}`))?.data.project.version as string;
+
+  const add = await call("POST", "/api/edit", {
+    dir,
+    version: await version(),
+    op: { op: "add", list: "after", at: 0, block: { label: "Publish", run: "touch published" } },
+  });
+  expect(add?.data).toMatchObject({ ok: true, id: "publish" });
+  expect(readFileSync(join(dir, "workflow.json"), "utf8")).toContain('"run": "touch published"');
+  // the new command is the user's own: no trust prompt for it
+  const state = (await call("GET", `/api/state?${qs(dir)}`))?.data;
+  expect(state?.project).toMatchObject({ trusted: true, after: [{ id: "publish", run: "touch published" }] });
+
+  // made from an older version of the file: refused, look again
+  const stale = await call("POST", "/api/edit", {
+    dir,
+    version: opened?.data.hash,
+    op: { op: "remove", list: "after", id: "publish" },
+  });
+  expect(stale?.status).toBe(409);
+  // a change that would break it: refused, with why
+  const bad = await call("POST", "/api/edit", {
+    dir,
+    version: await version(),
+    op: { op: "set", list: "steps", id: "make", field: "atATime", value: -1 },
+  });
+  expect(bad?.status).toBe(422);
+});
+
+test("api: a folder without workflow.json gets one, named after it and trusted, with no blocks", async () => {
+  const { dir, call } = setup();
+  const empty = join(dir, "..", "New Project");
+  mkdirSync(empty, { recursive: true });
+  const open = await call("POST", "/api/projects/open", { dir: empty });
+  expect(open?.data).toMatchObject({ missing: true, dir: empty });
+  const made = await call("POST", "/api/projects/create", { dir: empty });
+  expect(made?.data).toMatchObject({ name: "new-project", trusted: true });
+  expect((await call("POST", "/api/projects/create", { dir: empty }))?.status).toBe(409);
+  expect((await call("POST", "/api/projects/create", { dir: join(empty, "nope") }))?.status).toBe(400);
+});

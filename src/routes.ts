@@ -171,13 +171,12 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         if (existsSync(file)) return json({ error: "this folder already has a workflow.json" }, 409);
         const name = basename(dir).toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[^a-z]+/, "") || "workflow";
         writeFileSync(file, newWorkflow(name));
-        const res = opened(dir);
         // nothing in it can run yet: trusted as it is, so the first blocks don't ask (edits keep the trust)
         const config = loadConfig(dir);
         const s = load();
         s.trusted[dir] = { hash: config.hash, commands: commandsOf(config) };
         save(s);
-        return res;
+        return opened(dir);
       }
       case "POST /api/projects/trust": {
         const p = project(str(body.dir));

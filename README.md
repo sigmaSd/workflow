@@ -3,10 +3,20 @@
 A desktop app that shows a project's pipeline live and lets you drive it: where every item stands, what each
 step produced, what failed and why, and buttons to start it, retry, redo from any step, or stop.
 
-A project describes its pipeline in a `workflow.json` at its root: how items are found, the steps (each a
-command run once per item, with the file it leaves behind when done), the steps run once afterwards (build,
-publish), and the settings shown on the diagram (model, how many at once…). Everything is in
-[docs/design.md](docs/design.md); `~/dev/islamqa/workflow.json` is a full example.
+A project describes its pipeline in a `workflow.json` at its root: the blocks run once before the items
+(looking for new ones, updating a tool), the steps each item goes through (each a command, with the file it
+leaves behind when done), the blocks run once afterwards (build, publish), and the settings shown on the
+boxes (model, how many at once…). Everything is in [docs/design.md](docs/design.md);
+`~/dev/islamqa/workflow.json` is a full example.
+
+## Building a workflow in the window
+
+Switch to **Edit** (top right, beside Locked). A **＋** on the line between two blocks adds one there: type
+its name and command, Enter. Inside the "For each item" loop it is a step for each item; outside it, a block
+run once, before or after the items. Click a block to change the rest (its done file, retry, whether it runs
+for each item or once, Try it on one item); drag it to another line to move it; its bin deletes it, with
+Undo. Each change is saved to `workflow.json` at once, its comments kept. A folder with no `workflow.json`
+gets one with **Create a workflow here**.
 
 The first time a project is opened, Workflow lists its commands and asks before running any of them (again
 whenever `workflow.json` changes).
@@ -26,7 +36,7 @@ page edits in a browser tab: `vp dev`, then open the address it prints.
 
 ## On a schedule
 
-⏰ next to ▶ Start runs Start on its own at a time you choose (23:30 every day at first, or on some days),
+The clock button next to Start runs Start on its own at a time you choose (23:30 every day at first, or on some days),
 with the window closed too, and at the next start-up if the computer was off then. A notification says how
 it went: new items, what failed and where, what is waiting, and whether it built and published. A project
 must be trusted first, since its commands then run with nobody watching.

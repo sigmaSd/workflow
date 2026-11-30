@@ -275,6 +275,9 @@ code {
   margin: 4px 0;
 }
 .toast {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   position: fixed;
   bottom: 20px;
   inset-inline-start: 50%;
@@ -400,9 +403,13 @@ code {
   border-color: var(--line);
   background: var(--panel);
 }
+.diagram-head .project {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .diagram-head .caret {
   color: var(--muted);
-  font-size: 14px;
 }
 /* the schedule beside Start: quiet when off, the accent's colour when on, red after a scheduled run failed */
 .diagram-head .schedule {
@@ -496,50 +503,6 @@ code {
 .setting input[type="number"] {
   width: 64px;
 }
-/* The boxes in lanes that fit the content's width (layoutDiagram): one width for all (--box-w), so the lanes
-   line up; the arrows between them in a lane take --arrow-w; between two lanes, room for the line that turns
-   from the end of one to the start of the next, and the pile of waiting items beside it. Nothing wider than
-   the content: no sideways scrolling */
-.flows {
-  position: relative;
-}
-.flow {
-  display: flex;
-  flex-direction: column;
-  row-gap: 40px;
-  padding-bottom: 4px;
-}
-.lane {
-  display: flex;
-  align-items: stretch; /* one height along a lane */
-}
-.box {
-  flex: none;
-  width: var(--box-w, 180px);
-  min-width: 0;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 10px 12px;
-}
-.lane > .arrow {
-  flex: none;
-  width: var(--arrow-w, 32px);
-}
-/* the end steps: boxes like the step boxes, their switch and Run at the bottom. They only differ in running
-   once, at the end */
-.flow.then {
-  margin-top: 44px; /* room for the line from the last step, and its label */
-}
-.box.find,
-.box.after {
-  display: flex;
-  flex-direction: column;
-}
-.box.after .after-controls {
-  margin-top: auto;
-  padding-top: 8px;
-}
 /* "Runs after this batch" (Run pressed during this app's run), with Cancel */
 .queued {
   display: flex;
@@ -558,38 +521,8 @@ code {
   color: var(--accent);
 }
 /* at the bottom of its box, right above the switch and Run */
-.box.after .queued {
-  margin-top: auto;
-}
 .box.after .queued + .after-controls {
   margin-top: 0;
-}
-/* the line from the bottom of the last step, back along the gap, down into the first end box (an SVG over
-   the diagram, drawn by drawConnector) */
-.connector {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-  pointer-events: none;
-  fill: none;
-  stroke: var(--line-strong);
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.connector .path {
-  stroke: var(--accent); /* on the path of a run going (drawConnectors) */
-}
-.then-label {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  padding: 0 8px;
-  background: var(--bg);
-  color: var(--muted);
-  font-size: 12.5px;
-  white-space: nowrap;
 }
 .box-head {
   display: flex;
@@ -688,22 +621,6 @@ button.summary:hover:not(:disabled) {
   width: auto;
   padding: 0 0 0 5px;
 }
-.arrow {
-  align-self: center;
-  color: var(--muted);
-  font-size: 18px;
-}
-/* an arrow that turns between two lanes is the line drawn there (drawConnectors): only its pile shows, just
-   above the box the line goes into, beside the line */
-.arrow.turn {
-  position: absolute;
-  transform: translateY(-100%);
-  line-height: 1;
-}
-.arrow.turn .arrow-glyph {
-  display: none;
-}
-
 /* run bar */
 .runbar {
   margin-block: 16px;
@@ -1141,12 +1058,6 @@ button.primary:disabled {
 
 /* ---------------------------------------------------------------- motion (app/ui/motion.ts) */
 
-.arrow {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-}
 /* the items of this run waiting their turn for the next box */
 .queue {
   display: inline-flex;
@@ -1196,6 +1107,8 @@ button.primary:disabled {
   inset-inline: 0;
   bottom: 0;
   height: 3px;
+  border-radius: 0 0 14px 14px;
+  overflow: hidden;
   background: color-mix(in srgb, var(--accent) 15%, transparent);
 }
 .strip > div {
@@ -1246,13 +1159,14 @@ button.primary:disabled {
   background: color-mix(in srgb, var(--c) 7%, var(--panel));
   border-color: color-mix(in srgb, var(--c) 45%, var(--line));
 }
-/* across the top of a step's box: where its items stand, in proportion */
+/* under a step's name: where its items stand, in proportion */
 .mix {
-  position: absolute;
-  inset-inline: 0;
-  top: 0;
-  height: 4px;
   display: flex;
+  height: 6px;
+  margin-top: 9px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--chip);
 }
 .mix i {
   display: block;
@@ -1435,11 +1349,735 @@ button.script:hover:not(:disabled) {
 .blocked-why {
   color: var(--warn, #f79009);
 }
-.arrow.cut .arrow-glyph {
+
+
+/* ---------------------------------------------------------------- icons (app/ui/icons.ts) */
+
+.ic {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  vertical-align: -3px;
+}
+.ic svg {
+  width: 100%;
+  height: 100%;
+}
+.ic.sm {
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+}
+.ic.lg {
+  width: 20px;
+  height: 20px;
+}
+button:has(> .ic) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+button.about .ic {
+  width: 14px;
+  height: 14px;
+}
+.toast button {
+  border: none;
+  border-radius: 8px;
+  padding: 3px 9px;
+  background: color-mix(in srgb, var(--bg) 18%, transparent);
+  color: var(--bg);
+  font-weight: 600;
+}
+.toast button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bg) 28%, transparent);
+}
+
+/* ---------------------------------------------------------------- the board: the flow beside the items */
+
+.content {
+  container: content / inline-size;
+}
+.board {
+  display: grid;
+  grid-template-columns: minmax(360px, 480px) minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.board > * {
+  min-width: 0;
+}
+.side > .runbar {
+  margin-top: 0;
+}
+.side > .items {
+  margin-top: 0;
+}
+.side > .runbar:not([hidden]) + .items {
+  margin-top: 16px;
+}
+@container content (max-width: 860px) {
+  .board {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* the flow on a dotted canvas */
+.diagram {
+  padding: 18px 22px 22px;
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  background-color: color-mix(in srgb, var(--panel) 45%, var(--bg));
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--line-strong) 60%, transparent) 1px, transparent 1.3px);
+  background-size: 20px 20px;
+}
+.diagram:has(> .empty) {
+  padding: 0;
+  border: none;
+  background: none;
+}
+.diagram-head {
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+/* Edit / Locked, and other two-way choices */
+.seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--chip);
+}
+.seg button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border: none;
+  border-radius: 7px;
+  background: none;
   color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.seg button.on,
+.seg button.on:hover:not(:disabled) {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+}
+.seg button:hover:not(:disabled):not(.on) {
+  background: color-mix(in srgb, var(--panel) 45%, transparent);
+  color: var(--text);
+}
+.seg.wide {
+  display: flex;
+}
+.seg.wide button {
+  flex: 1;
+  justify-content: center;
+  padding: 6px 10px;
+}
+
+/* ---------------------------------------------------------------- the flow (renderDiagram) */
+
+.flow-v {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+.pill-flow {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  height: 30px;
+  padding: 0 14px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  box-shadow: 0 1px 2px rgb(16 24 40 / 0.06);
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.pill-flow b {
+  color: var(--text);
+  font-weight: 600;
+}
+.dotsep {
+  flex: none;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
   opacity: 0.6;
 }
-/* the arrows a run going passes along (its chain of end steps): in the accent colour, still */
-.arrow.path .arrow-glyph {
+.pill-flow.live {
+  border-color: var(--accent);
   color: var(--accent);
+}
+.pill-flow .pulse {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pill-flow .pulse {
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+}
+.run-settings {
+  margin-bottom: 14px;
+  padding: 8px 12px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.run-settings .label {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.edit-wait {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+/* the line between two blocks, its arrow, the pile of items waiting for the next step beside it; in Edit, ＋ */
+.gap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+}
+.gap::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 6px;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--line-strong);
+}
+.gap::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  margin-left: -5px;
+  border: 5px solid transparent;
+  border-bottom: 0;
+  border-top: 6px solid var(--line-strong);
+}
+.gap.inloop::before {
+  background: color-mix(in srgb, var(--accent) 55%, var(--line-strong));
+}
+.gap.inloop::after {
+  border-top-color: color-mix(in srgb, var(--accent) 55%, var(--line-strong));
+}
+/* the chain of end steps cut there (one before is off), or the path a run going takes */
+.gap.cut::before {
+  background: repeating-linear-gradient(to bottom, var(--line-strong) 0 4px, transparent 4px 8px);
+}
+.gap.path::before {
+  background: var(--accent);
+}
+.gap.path::after {
+  border-top-color: var(--accent);
+}
+.gap .queue {
+  position: absolute;
+  left: calc(50% + 12px);
+}
+.gap .plus {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--muted);
+  opacity: 0.45;
+  transform: scale(0.8);
+  transition:
+    opacity 0.15s,
+    transform 0.15s;
+}
+.gap:hover .plus,
+.gap .plus:focus-visible {
+  opacity: 1;
+  transform: scale(1);
+}
+.gap .plus:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--panel);
+  color: var(--accent);
+}
+.gap .plus .ic {
+  width: 13px;
+  height: 13px;
+}
+.gap .plus-label {
+  position: absolute;
+  left: calc(50% + 20px);
+  color: var(--accent);
+  font-size: 12px;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s;
+}
+.gap:hover .plus-label {
+  opacity: 1;
+}
+body.dragging .gap .plus,
+body.dragging .gap .plus-label {
+  display: none;
+}
+body.dragging .gap {
+  border-radius: 10px;
+  outline: 1.5px dashed transparent;
+}
+body.dragging .gap.over {
+  background: var(--accent-soft);
+  outline-color: var(--accent);
+}
+/* a block that gives the items stays before them */
+body.drag-gives .gap:is([data-list="steps"], [data-list="after"]) {
+  opacity: 0.25;
+}
+
+/* the loop: the steps each item goes through */
+.loop {
+  padding: 12px 14px 2px;
+  border: 1.5px dashed color-mix(in srgb, var(--accent) 50%, transparent);
+  border-radius: 20px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent) 8%, transparent),
+    color-mix(in srgb, var(--accent) 3%, transparent)
+  );
+}
+.loop-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  user-select: none;
+}
+.loop-head .badge {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.loop-empty {
+  display: block;
+  width: 100%;
+  padding: 20px 14px;
+  border: 1.5px dashed var(--line-strong);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--panel) 70%, transparent);
+  color: var(--muted);
+  text-align: center;
+}
+button.loop-empty:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.loop-empty strong {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin-bottom: 2px;
+  font-size: 14px;
+}
+.loop-empty span {
+  display: block;
+  font-size: 12.5px;
+}
+
+/* a block: its tile (the step's number, or what a once block does), its name and kind, what it runs */
+.box {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  gap: 0 12px;
+  min-width: 0;
+  padding: 12px 14px;
+  overflow: visible;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow:
+    0 1px 2px rgb(16 24 40 / 0.05),
+    0 4px 14px rgb(16 24 40 / 0.05);
+}
+.box .tile,
+.ed-title .tile {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  font-size: 15px;
+  font-weight: 700;
+}
+.box.b-each .tile,
+.tile.each {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.box.b-once .tile,
+.tile.once {
+  background: var(--purple-soft);
+  color: var(--purple);
+}
+.box .body {
+  min-width: 0;
+}
+.kind {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-inline: 6px 2px;
+  padding: 1px 7px 1px 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.kind .ic {
+  width: 11px;
+  height: 11px;
+}
+.b-each .kind {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.b-once .kind {
+  background: var(--purple-soft);
+  color: var(--purple);
+}
+.box .cmd {
+  display: block;
+  margin-top: 6px;
+  padding: 3px 8px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--chip);
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.tag.gives {
+  background: var(--purple-soft);
+  color: var(--purple);
+  font-weight: 600;
+}
+.box-foot {
+  align-items: center;
+  margin-top: 6px;
+}
+.after-controls {
+  margin-top: 10px;
+}
+/* in Edit: the handle to drag it, its pen and its bin; a click on it opens it in the inspector */
+.flow-v.editing .box:not(.draft) {
+  cursor: pointer;
+}
+.box .tools {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--panel);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.box:hover .tools,
+.box.selected .tools,
+.box:focus-within .tools {
+  opacity: 1;
+}
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: none;
+  color: var(--muted);
+}
+.icon-btn:hover:not(:disabled) {
+  background: var(--chip);
+  color: var(--text);
+}
+.icon-btn.del:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+.box .grip {
+  position: absolute;
+  top: 50%;
+  left: -21px;
+  margin-top: -10px;
+  color: var(--muted);
+  cursor: grab;
+  opacity: 0;
+}
+.box:hover .grip {
+  opacity: 0.8;
+}
+.box.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.box.ghost {
+  opacity: 0.35;
+}
+
+/* a new block, typed in place */
+.box.draft {
+  display: block;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.draft .where {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.draft.b-each .where {
+  color: var(--accent);
+}
+.draft.b-once .where {
+  color: var(--purple);
+}
+.draft .row2 {
+  display: grid;
+  grid-template-columns: 1fr 1.6fr;
+  gap: 8px;
+  margin-top: 10px;
+}
+.draft .row2 label > span {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.draft .gives-switch {
+  margin-top: 10px;
+}
+.draft .err {
+  margin-top: 6px;
+  color: var(--danger);
+  font-size: 12px;
+}
+.draft .err:empty {
+  display: none;
+}
+.draft .actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.push {
+  margin-inline-start: auto;
+}
+.field {
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+}
+.field:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.field:disabled {
+  opacity: 0.7;
+}
+.field.mono {
+  font-family: ui-monospace, "Cascadia Code", "DejaVu Sans Mono", monospace;
+  font-size: 12.5px;
+}
+textarea.field {
+  resize: vertical;
+  line-height: 1.5;
+}
+.field.num {
+  width: 90px;
+}
+.empty-actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
+/* ---------------------------------------------------------------- a block in the inspector (renderEditor) */
+
+.ed-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ed-title .tile {
+  flex: none;
+  width: 40px;
+  height: 40px;
+}
+.name-field {
+  width: 100%;
+  margin-inline-start: -6px;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  font-size: 16px;
+  font-weight: 650;
+}
+.name-field:hover:not(:disabled) {
+  border-color: var(--line);
+}
+.name-field:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.ed-sect {
+  margin-top: 18px;
+}
+.ed-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 7px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.inspector .help {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.inspector .help button.link {
+  font-size: 12px;
+}
+.ed-switch {
+  align-items: flex-start;
+}
+.ed-switch .track {
+  margin-top: 2px;
+}
+.ed-switch b {
+  display: block;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.ed-switch small {
+  display: block;
+  margin-top: 1px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.ed-more {
+  margin-top: 18px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.ed-more summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.ed-more summary::-webkit-details-marker {
+  display: none;
+}
+.ed-more summary .ic {
+  transform: rotate(-90deg);
+  transition: transform 0.15s;
+}
+.ed-more[open] summary .ic {
+  transform: none;
+}
+.try-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.try-row select {
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+}
+.inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ed-danger {
+  margin-top: 22px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
 }

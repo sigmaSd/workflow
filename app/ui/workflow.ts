@@ -1,10 +1,12 @@
-// The window: a project's pipeline as a live diagram (counts per step, each box tinted by how it stands), its
+// The window: a project's pipeline as a live flow of blocks, one under the other (counts per step, each box
+// tinted by how it stands; in Edit, blocks added, changed, moved and deleted right there), its
 // items with a dot per step, and the inspector on the right (an item's trail: each step's status, attempts,
 // outputs, and its log inline under it; or a step's own log), plus the actions (start, run, retry, set aside,
 // stop) and the settings shown on the boxes. Data comes from the server's API (src/routes.ts); live updates
 // arrive as Server-Sent Events, and every part is redrawn from the latest snapshot. The top bar is the
 // window's title bar: only the app's name lives there.
 
+import { icon } from "./icons.ts";
 import { animateChanges, landFlyers } from "./motion.ts";
 import { S } from "./strings.ts";
 
@@ -56,19 +58,33 @@ type Snapshot = {
     dir: string;
     name: string;
     noun: [string, string];
-    /** The source (the first box), when the workflow has one. */
-    find: { label: string; hint: string; about: string; script: boolean } | null;
+    /** Which version of workflow.json this is: a change from the window applies to it (POST /api/edit). */
+    version: string;
+    /** The blocks run once before the items; those with newItems (the sources) find the items. */
+    before: {
+      id: string;
+      label: string;
+      hint: string;
+      about: string;
+      run: string;
+      newItems: boolean;
+      script: boolean;
+    }[];
     steps: {
       id: string;
       label: string;
       hint: string;
       about: string;
+      run: string;
+      done: string | null;
       outputs: string[];
       retryFrom: string | null;
+      atATime: number | null;
+      pauseBetween: number;
       /** It has a script the box can open (its script button). */
       script: boolean;
     }[];
-    after: { id: string; label: string; hint: string; about: string; script: boolean }[];
+    after: { id: string; label: string; hint: string; about: string; run: string; on: boolean; script: boolean }[];
     settings: Setting[];
     trusted: boolean;
     hash: string;
@@ -104,8 +120,10 @@ type Snapshot = {
     items: Item[];
     counts: Record<string, Record<StepStatus, number>>;
     after: Record<string, StepState>;
-    /** found: the ids the source found the last time it ran (minus those set aside). */
-    find: StepState & { found: string[] };
+    /** The blocks run once before the items: each one's last attempt. */
+    before: Record<string, StepState>;
+    /** The ids the sources found the last time each ran (minus those set aside): their "N new". */
+    found: string[];
     /** The runs going: none, one, or an items run and an end run (src/state.ts currentRuns). */
     runs: {
       runId: string;
@@ -244,10 +262,19 @@ const noun = (n: number) => (snap ? snap.project.noun[n === 1 ? 0 : 1] : "");
 const pill = (status: Status, extra = "") =>
   h("span", { class: `pill s-${status} ${extra}`, title: S.statusHelp[status] }, S.status[status]);
 
-function toast(message: string): void {
-  const t = h("div", { class: "toast", role: "status" }, message);
+/** A message at the bottom for a few seconds; with `action`, a button in it (Undo). */
+function toast(message: string, action?: { label: string; fn: () => void }): void {
+  for (const old of document.querySelectorAll(".toast")) old.remove();
+  const t = h(
+    "div",
+    { class: "toast", role: "status" },
+    h("span", {}, message),
+    action
+      ? h("button", { onclick: () => (t.remove(), action.fn()) }, icon("undo", "sm"), action.label)
+      : null,
+  );
   document.body.append(t);
-  setTimeout(() => t.remove(), 5000);
+  setTimeout(() => t.remove(), action ? 8000 : 5000);
 }
 
 function fail(err: unknown): void {
@@ -266,9 +293,20 @@ export async function startWorkflow(): Promise<void> {
       "div",
       { id: "content", class: "content", tabindex: -1 },
       h("section", { id: "trust", class: "card trust", hidden: true }),
-      h("section", { id: "diagram", class: "diagram" }),
-      h("section", { id: "runbar", class: "runbar", hidden: true }),
-      h("section", { id: "items", class: "items" }),
+      h("div", { id: "head" }),
+      // the flow of blocks on the left, the runs going and the items beside it (one under the other when the
+      // content is narrow)
+      h(
+        "div",
+        { class: "board" },
+        h("section", { id: "diagram", class: "diagram" }),
+        h(
+          "div",
+          { class: "side" },
+          h("section", { id: "runbar", class: "runbar", hidden: true }),
+          h("section", { id: "items", class: "items" }),
+        ),
+      ),
     ),
     h("aside", { id: "detail", class: "inspector", hidden: true, tabindex: -1, "aria-label": S.inspector }),
   );
@@ -290,9 +328,6 @@ export async function startWorkflow(): Promise<void> {
     if ($("detail").hidden || (t.closest("input, select, textarea") && !$("detail").contains(t))) return;
     closePanel();
   });
-  // the boxes are laid out in lanes that fit the content's width, and the lines between them measured from
-  // where they are: done again whenever that width changes (the window resized, the inspector opened or closed)
-  new ResizeObserver(() => layoutDiagram()).observe($("content"));
   const { last } = await api<{ last: string | null }>("/api/projects");
   if (last) await open(last);
   else renderEmpty();
@@ -303,6 +338,8 @@ async function open(dir: string): Promise<void> {
   closeLive(false);
   snap = null;
   openItem = null;
+  editing = null;
+  draft = null;
   returnKey = null;
   asking = null;
   selected.clear();
@@ -329,13 +366,31 @@ async function open(dir: string): Promise<void> {
 
 function renderEmpty(err?: unknown): void {
   snap = null;
-  const e = err as (Error & { data?: { problems?: string[] } }) | undefined;
+  const e = err as (Error & { data?: { problems?: string[]; missing?: boolean; dir?: string } }) | undefined;
   $("trust").hidden = true;
   $("runbar").hidden = true;
   $("detail").hidden = true;
+  put($("head"), projectHead());
+  // a folder with no workflow.json yet: one can be made there, and its blocks added in the window
+  const missing = e?.data?.missing && e.data.dir ? e.data.dir : null;
+  if (missing)
+    return put(
+      $("diagram"),
+      h(
+        "div",
+        { class: "card empty" },
+        h("p", {}, S.noWorkflowHere),
+        h("p", {}, h("code", {}, missing)),
+        h(
+          "div",
+          { class: "empty-actions" },
+          h("button", { class: "primary", title: S.createHelp, onclick: () => void create(missing) }, icon("plus", "sm"), S.createHere),
+          h("button", { onclick: pick }, S.openProject),
+        ),
+      ),
+    );
   put(
     $("diagram"),
-    projectHead(),
     h(
       "div",
       { class: "card empty" },
@@ -351,6 +406,17 @@ function renderEmpty(err?: unknown): void {
     ),
   );
   put($("items"));
+}
+
+/** A workflow.json made in a folder that had none: it opens in Edit, to add its first blocks. */
+async function create(dir: string): Promise<void> {
+  try {
+    const r = await api<{ dir: string }>("/api/projects/create", { dir });
+    setEditMode(true, false);
+    await open(r.dir);
+  } catch (err) {
+    renderEmpty(err);
+  }
 }
 
 async function pick(): Promise<void> {
@@ -445,12 +511,13 @@ function projectHead(): HTMLElement {
               ]),
               null,
               [S.openProject, () => void pick()],
+              [S.newWorkflow, () => void pick()],
               ...(p ? [[S.openConfig, () => void openFile()] as [string, () => void]] : []),
             ]);
           },
         },
         p ? p.name : S.openProject,
-        h("span", { class: "caret", "aria-hidden": "true" }, " ▾"),
+        icon("chevron", "sm caret"),
       ),
     ),
     p
@@ -462,10 +529,33 @@ function projectHead(): HTMLElement {
             title: S.startHelp,
             onclick: () => void runItems("start"),
           },
+          icon("play", "sm"),
           pending?.kind === "start" ? S.starting : S.start,
         )
       : null,
     p ? scheduleControl() : null,
+    p ? h("span", { class: "grow" }) : null,
+    p ? modeToggle() : null,
+  );
+}
+
+/** Edit or Locked, at the right of the heading: whether the blocks can be changed (setEditMode). */
+function modeToggle(): HTMLElement {
+  return h(
+    "div",
+    { class: "seg mode", role: "group", "aria-label": S.edit },
+    h(
+      "button",
+      { class: editMode ? "on" : "", "aria-pressed": String(editMode), title: S.editHelp, onclick: () => setEditMode(true) },
+      icon("pencil", "sm"),
+      S.edit,
+    ),
+    h(
+      "button",
+      { class: editMode ? "" : "on", "aria-pressed": String(!editMode), title: S.lockedHelp, onclick: () => setEditMode(false) },
+      icon("lock", "sm"),
+      S.locked,
+    ),
   );
 }
 
@@ -499,6 +589,7 @@ function scheduleControl(): HTMLElement {
       title: sc.available ? S.scheduleHelp : S.scheduleWhy[sc.why ?? "platform"],
       onclick: (e: Event) => openSchedule(e.currentTarget as HTMLElement),
     },
+    icon("clock", "sm"),
     label,
   );
 }
@@ -765,7 +856,7 @@ function about(text: string | undefined, title: string, hint = ""): HTMLElement 
         placeInside(pop, r);
       },
     },
-    "ⓘ",
+    icon("info", "sm"),
   );
 }
 
@@ -929,13 +1020,6 @@ function boxError(st: StepState): HTMLElement | null {
  */
 function scriptButton(step: string, has: boolean): HTMLElement | null {
   if (!has) return null;
-  const icon = document.createElementNS(SVG, "svg");
-  icon.setAttribute("viewBox", "0 0 16 16");
-  icon.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(SVG, "path");
-  // a page with a folded corner and </> on it
-  path.setAttribute("d", "M3.5 1.5h6l3 3v10h-9z M9.5 1.5v3h3 M7 8 5.5 9.75 7 11.5 M9 8l1.5 1.75L9 11.5");
-  icon.append(path);
   return h(
     "button",
     {
@@ -947,7 +1031,7 @@ function scriptButton(step: string, has: boolean): HTMLElement | null {
         void openFile(step);
       },
     },
-    icon,
+    icon("code", "sm"),
   );
 }
 
@@ -960,11 +1044,13 @@ function boxHead(
   info: { about: string; hint: string; script: boolean },
   step: string,
   status: StepStatus | null,
+  kind: Child = null,
 ): HTMLElement {
   return h(
     "div",
     { class: "box-head" },
     h("b", { class: "box-name", title: label }, label),
+    kind,
     about(info.about, label, info.hint),
     scriptButton(step, info.script),
     status && status !== "todo" ? pill(status) : null,
@@ -988,34 +1074,6 @@ function boxLog(step: string, st: StepState): HTMLElement | null {
       onclick: () => openLog(st.runId!, null, step, st.status === "running"),
     },
     st.status === "running" ? S.live : S.log,
-  );
-}
-
-/**
- * The arrow into a step, with the pile of items of this run waiting their turn for it. `cut`: the chain of
- * end steps is cut there (dashed); `path`: a run going passes along it (in the accent colour).
- */
-function arrow(into: string, cut = false, path = false): HTMLElement {
-  const n = itemsRun()?.queued[into] ?? 0;
-  return h(
-    "div",
-    { class: `arrow${cut ? " cut" : ""}${path ? " path" : ""}`, "data-into": into },
-    // a dashed arrow where the chain of end steps is cut (the step before it is switched off)
-    h("span", { class: "arrow-glyph", "aria-hidden": "true" }, cut ? "⇢" : "→"),
-    n
-      ? h(
-          "span",
-          { class: "queue", title: S.waitingTurn(n, noun(n)) },
-          h(
-            "span",
-            { class: "pile", "aria-hidden": "true" },
-            h("i"),
-            n > 1 ? h("i") : null,
-            n > 2 ? h("i") : null,
-          ),
-          String(n),
-        )
-      : null,
   );
 }
 
@@ -1053,12 +1111,14 @@ function renderDiagram(force = true): void {
     p,
     settings,
     state.counts,
-    state.find,
+    state.before,
+    state.found,
     state.after,
     snap!.here,
     snap!.schedule,
     state.runs.map((r) => [
       r.kind,
+      r.by,
       r.queued,
       r.alsoAfter,
       r.chain,
@@ -1067,30 +1127,408 @@ function renderDiagram(force = true): void {
     filter,
     live && [live.runId, live.item, live.step],
     pending?.kind,
+    editMode,
+    editing,
+    draft && [draft.list, draft.at],
     Math.floor(Date.now() / 30_000), // "2 min ago"
   ]);
   if (!force && key === drawn) return;
   drawn = key;
+  put($("head"), projectHead());
+  chainView = computeChain();
+  // what had the focus in the diagram gets it back (found by its data-key: a box's setting, while the save
+  // brings a new snapshot)
+  const el = $("diagram");
+  const focused = el.contains(document.activeElement)
+    ? ((document.activeElement as HTMLElement).dataset.key ?? null)
+    : null;
   const free = p.settings.filter((s) => !s.step);
-  const boxes: HTMLElement[] = [];
-  if (p.find) {
-    const f = state.find;
-    const newOn = filter.status === "new";
-    boxes.push(
+  const can = editable();
+  // the loop is there once it has steps, or to add the first one; a workflow of once blocks alone has none
+  const loopShown = p.steps.length > 0 || can;
+  put(
+    el,
+    h(
+      "div",
+      { class: `flow-v${can ? " editing" : ""}` },
+      editMode && state.runs.length ? h("div", { class: "edit-wait" }, icon("lock", "sm"), S.editWhileRun) : null,
+      free.length
+        ? h(
+            "div",
+            { class: "run-settings" },
+            h("div", { class: "label" }, S.everyRun),
+            h("div", { class: "box-settings" }, free.map(settingControl)),
+          )
+        : null,
+      startPill(),
+      seq("before"),
+      loopShown ? loop() : null,
+      seq("after"),
+      endPill(),
+    ),
+  );
+  if (draft && !draft.el.contains(document.activeElement) && draft.focus) {
+    draft.focus = false;
+    draft.el.querySelector<HTMLInputElement>("input")?.focus();
+  } else if (focused && !el.contains(document.activeElement))
+    el.querySelector<HTMLElement>(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+}
+
+// ---------------------------------------------------------------------------------------------- the flow
+
+/**
+ * The blocks one under the other, in the order a run takes them: those run once before the items (the
+ * sources among them find the items), the loop of steps each item goes through, those run once at the end.
+ * Between two blocks, a line with an arrow, and the pile of items of this run waiting their turn for the next
+ * step. In Edit (and no run going), a ＋ on each line adds a block there, a block opens in the inspector to be
+ * changed, drags to another line to move, and its bin deletes it (with Undo). Every change is saved to
+ * workflow.json at once (POST /api/edit, src/edit.ts).
+ */
+type List = "before" | "steps" | "after";
+const LISTS: List[] = ["before", "steps", "after"];
+type BeforeBlock = Snapshot["project"]["before"][number];
+type StepBlock = Snapshot["project"]["steps"][number];
+type AfterBlock = Snapshot["project"]["after"][number];
+type Block = BeforeBlock | StepBlock | AfterBlock;
+
+/** Edit (blocks can be added, changed, moved, deleted) or Locked (only run): the user's choice, kept. */
+let editMode = (() => {
+  try {
+    return localStorage.getItem("workflow.edit") === "1";
+  } catch {
+    return false;
+  }
+})();
+
+function setEditMode(on: boolean, redraw = true): void {
+  editMode = on;
+  try {
+    localStorage.setItem("workflow.edit", on ? "1" : "0");
+  } catch {
+    /* storage refused: for this window only */
+  }
+  if (!on) {
+    draft = null;
+    if (editing) closePanel();
+  }
+  if (redraw && snap) render();
+}
+
+/** Blocks can change: in Edit, with no run going (a run works from the workflow.json it started with). */
+const editable = () => editMode && !!snap && !snap.state.runs.length;
+
+/** The block open in the inspector to be changed (found again by its id: it may move to another list). */
+let editing: { list: List; id: string } | null = null;
+/**
+ * A new block being typed in place, on the line where its ＋ was: built once, so a redraw keeps what was
+ * typed and the focus. `at` is where it goes in its list.
+ */
+let draft: { list: List; at: number; el: HTMLElement; focus: boolean } | null = null;
+/** The block being dragged to another line. */
+let dragging: { list: List; id: string; newItems: boolean } | null = null;
+
+const blocksOf = (list: List): Block[] => snap!.project[list];
+
+function findBlock(id: string): { list: List; i: number; block: Block } | null {
+  for (const list of LISTS) {
+    const i = blocksOf(list).findIndex((b) => b.id === id);
+    if (i >= 0) return { list, i, block: blocksOf(list)[i] };
+  }
+  return null;
+}
+
+/**
+ * A change to workflow.json (src/edit.ts), made to the version this window shows: the snapshot that follows
+ * shows it. Null when it was refused (a toast says why: the file changed meanwhile, a run started, or the
+ * change would leave it with problems).
+ */
+async function edit(
+  op: Record<string, unknown>,
+): Promise<{ id?: string; removed?: Record<string, unknown> } | null> {
+  if (!snap) return null;
+  try {
+    const r = await api<{
+      ok?: boolean;
+      error?: string;
+      version?: string;
+      id?: string;
+      removed?: Record<string, unknown>;
+    }>("/api/edit", { dir: snap.project.dir, version: snap.project.version, op });
+    if (!r.ok) {
+      toast(r.error ?? S.busy);
+      return null;
+    }
+    // the next change applies to the file as it is now, even before the snapshot with it arrives
+    if (r.version) snap.project.version = r.version;
+    return r;
+  } catch (err) {
+    fail(err);
+    return null;
+  }
+}
+
+/** The end steps' chain as the boxes show it (src/runner.ts runAfter): where it is cut, the path a run takes. */
+type ChainView = {
+  /** End steps with Auto on that the chain won't reach: the one before that is off. */
+  blocked: Map<string, string>;
+  /** The line into this end step is cut (dashed): one before it is off. */
+  cut: Set<string>;
+  /** The line into this end step is on the path of a run going. */
+  path: Set<string>;
+  /** End steps a run going does or will do. */
+  doing: Set<string>;
+};
+let chainView: ChainView = { blocked: new Map(), cut: new Set(), path: new Set(), doing: new Set() };
+
+/**
+ * The end steps are a chain: the first one switched off cuts it, so the ones after it won't run even with
+ * Auto on (until one is asked for by name, which starts the chain again). That is what the boxes say when no
+ * run is going to do them; the ones a run going does or will do (its chain, src/state.ts) show that instead:
+ * never dimmed, solid lines, the path it takes in the accent colour.
+ */
+function computeChain(): ChainView {
+  const { project: p, state, settings } = snap!;
+  const chains = state.runs.map((r) => r.chain.map((c) => c.step));
+  const inRun = (id: string) => chains.some((c) => c.includes(id));
+  const onPath = (from: string, to: string) =>
+    chains.some((c) => c.includes(from) && c[c.indexOf(from) + 1] === to);
+  const v: ChainView = { blocked: new Map(), cut: new Set(), path: new Set(), doing: new Set() };
+  let offBy: string | null = null;
+  p.after.forEach((a, i) => {
+    const on = settings.after[a.id];
+    const doing = inRun(a.id);
+    if (doing) v.doing.add(a.id);
+    if (i > 0) {
+      if (offBy !== null && !doing) v.cut.add(a.id);
+      if (onPath(p.after[i - 1].id, a.id)) v.path.add(a.id);
+    } else if (state.runs.some((r) => r.kind === "items" && r.chain[0]?.step === a.id)) v.path.add(a.id);
+    if (offBy !== null && on && !doing) v.blocked.set(a.id, offBy);
+    if (doing) offBy = null;
+    else if (!on && offBy === null) offBy = a.label;
+  });
+  return v;
+}
+
+/** The top of the flow: where a run starts (Start, or the schedule), or the run going now. */
+function startPill(): HTMLElement {
+  const sc = snap!.schedule;
+  const going = itemsRun() ?? endRun();
+  if (going)
+    return h(
+      "div",
+      { class: "pill-flow live" },
+      h("span", { class: "pulse", "aria-hidden": "true" }),
+      h("b", {}, S.runningNow),
+      h("span", { class: "dotsep", "aria-hidden": "true" }),
+      `${S.byOf(going.by, going.started)} · ${S.ago(Date.now() - going.started)}`,
+    );
+  const when = sc.available && sc.on ? S.scheduleOn(daysText(sc.days), sc.time, null) : null;
+  return h(
+    "div",
+    { class: "pill-flow" },
+    icon("play", "sm"),
+    h("b", {}, S.runStartsHere),
+    h("span", { class: "dotsep", "aria-hidden": "true" }),
+    S.runStartsWhen(when && when[0].toLowerCase() + when.slice(1)),
+  );
+}
+
+function endPill(): HTMLElement {
+  return h(
+    "div",
+    { class: "pill-flow" },
+    icon("bell", "sm"),
+    h("b", {}, S.runEnds),
+    snap!.schedule.on ? [h("span", { class: "dotsep", "aria-hidden": "true" }), S.runEndsSub] : null,
+  );
+}
+
+/** The loop: the steps each item goes through, framed, with the items' count. */
+function loop(): HTMLElement {
+  const n = snap!.state.items.filter((i) => i.status !== "aside").length;
+  return h(
+    "div",
+    { class: "loop" },
+    h(
+      "div",
+      { class: "loop-head" },
+      h("span", { class: "badge" }, icon("repeat")),
       h(
         "div",
-        boxAttrs("box find", { step: "find" }, "find", f.status),
-        boxHead(p.find.label, p.find, "find", f.status),
-        boxHint(p.find.hint),
-        f.note ? h("div", { class: "note box-note", dir: "auto", title: f.note }, f.note) : null,
-        boxError(f),
+        { class: "grow" },
+        h("b", {}, S.forEach(noun(1))),
+        h("div", { class: "muted small-text" }, S.loopSub(n, noun(n))),
+      ),
+      about(S.loopAbout(noun(2)), S.forEach(noun(1))),
+    ),
+    seq("steps"),
+  );
+}
+
+/** A list's blocks, each with the line into it; the line after the last one leads on. */
+function seq(list: List): HTMLElement[] {
+  const blocks = blocksOf(list);
+  if (list === "steps" && !blocks.length && draft?.list !== "steps")
+    return [
+      gap("steps", 0, true),
+      editable()
+        ? h(
+            "button",
+            { class: "loop-empty", onclick: () => startAdd("steps", 0) },
+            h("strong", {}, icon("plus"), S.addFirstStep),
+            h("span", {}, S.addFirstStepSub),
+          )
+        : h("div", { class: "loop-empty" }, h("span", {}, S.noSteps)),
+      gap("steps", 0, true),
+    ];
+  const out: HTMLElement[] = [];
+  for (let i = 0; i <= blocks.length; i++) {
+    out.push(gap(list, i));
+    if (draft?.list === list && draft.at === i) out.push(draft.el, gap(list, i, true));
+    if (i < blocks.length) out.push(card(list, blocks[i], i));
+  }
+  return out;
+}
+
+/**
+ * The line into the `i`th block of a list (or after its last one): its pile of items waiting their turn for
+ * that step; in Edit, a ＋ to add a block there, and where a dragged block lands. `still`: just a line.
+ */
+function gap(list: List, i: number, still = false): HTMLElement {
+  const p = snap!.project;
+  const into = list === "steps" ? p.steps[i]?.id : undefined;
+  const n = into ? (itemsRun()?.queued[into] ?? 0) : 0;
+  const end = list === "after" ? p.after[i]?.id : undefined;
+  const cls = [
+    "gap",
+    list === "steps" ? "inloop" : "",
+    end && chainView.cut.has(end) ? "cut" : "",
+    end && chainView.path.has(end) ? "path" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const g = h(
+    "div",
+    { class: cls, "data-into": into, "data-list": list },
+    n
+      ? h(
+          "span",
+          { class: "queue", title: S.waitingTurn(n, noun(n)) },
+          h("span", { class: "pile", "aria-hidden": "true" }, h("i"), n > 1 ? h("i") : null, n > 2 ? h("i") : null),
+          String(n),
+        )
+      : null,
+  );
+  if (still || !editable()) return g;
+  const help = list === "steps" ? S.addStepHelp : list === "before" ? S.addBeforeHelp : S.addAfterHelp;
+  g.append(
+    h(
+      "button",
+      { class: "plus", title: help, "aria-label": help, onclick: () => startAdd(list, i) },
+      icon("plus"),
+    ),
+    h("span", { class: "plus-label", "aria-hidden": "true" }, list === "steps" ? S.addStep : S.addOnce),
+  );
+  g.addEventListener("dragover", (e) => {
+    if (!dragging || (dragging.newItems && list !== "before")) return;
+    e.preventDefault();
+    g.classList.add("over");
+  });
+  g.addEventListener("dragleave", () => g.classList.remove("over"));
+  g.addEventListener("drop", (e) => {
+    e.preventDefault();
+    g.classList.remove("over");
+    void dropAt(list, i);
+  });
+  return g;
+}
+
+/** A block's box: what it is and how it stands; in Edit, its handle, its pen and its bin. */
+function card(list: List, b: Block, i: number): HTMLElement {
+  const { project: p, state, settings } = snap!;
+  const can = editable();
+  const chosen = editing?.id === b.id ? " selected" : "";
+  const kind =
+    list === "steps"
+      ? h("span", { class: "kind" }, icon("repeat", "sm"), S.kindEach)
+      : h("span", { class: "kind" }, icon("once", "sm"), S.kindOnce);
+  // its hint when it has one, else what it runs
+  const line = b.hint ? boxHint(b.hint) : h("code", { class: "cmd", title: b.run, dir: "ltr" }, b.run);
+  const tools = can
+    ? h(
+        "div",
+        { class: "tools" },
+        h(
+          "button",
+          { class: "icon-btn", title: S.editBlock, "aria-label": S.editBlock, onclick: () => openEditor(b.id) },
+          icon("pencil", "sm"),
+        ),
+        h(
+          "button",
+          {
+            class: "icon-btn del",
+            title: S.deleteBlock,
+            "aria-label": S.deleteBlock,
+            onclick: () => void removeBlock(b.id),
+          },
+          icon("trash", "sm"),
+        ),
+      )
+    : null;
+  const grip = can ? h("span", { class: "grip", title: S.dragHelp }, icon("grip", "sm")) : null;
+  let el: HTMLElement;
+  if (list === "steps") {
+    const s = b as StepBlock;
+    const counts = state.counts[s.id];
+    const total = BAR.reduce((n, st) => n + counts[st], 0);
+    // every item done here: the whole box turns green
+    const tint = total > 0 && counts.done === total ? "done" : null;
+    el = h(
+      "div",
+      boxAttrs(`box b-each${chosen}`, { step: s.id }, s.id, tint),
+      grip,
+      h("div", { class: "tile" }, String(i + 1)),
+      h(
+        "div",
+        { class: "body" },
+        boxHead(s.label, s, s.id, null, kind),
+        line,
+        mixBar(s.id),
+        chips(s.id),
+        settingsLine(
+          s.id,
+          s.label,
+          p.settings.filter((x) => x.step === s.id),
+          s.id,
+        ),
+      ),
+      tools,
+      strip(s.id),
+    );
+  } else if (list === "before") {
+    const bb = b as BeforeBlock;
+    const st = state.before[bb.id];
+    const newOn = filter.status === "new";
+    el = h(
+      "div",
+      boxAttrs(`box b-once before${chosen}`, { before: bb.id }, bb.id, st.status),
+      grip,
+      h("div", { class: "tile" }, icon(bb.newItems ? "inbox" : "zap", "lg")),
+      h(
+        "div",
+        { class: "body" },
+        boxHead(bb.label, bb, bb.id, st.status, kind),
+        line,
+        st.note ? h("div", { class: "note box-note", dir: "auto", title: st.note }, st.note) : null,
+        boxError(st),
         h(
           "div",
           { class: "box-foot" },
-          f.at ? h("span", { class: "hint" }, S.ago(Date.now() - f.at)) : null,
-          // what it found last time: a filter like the others (click again, or its ✕ in the list, to remove)
-          f.status !== "todo" && f.status !== "running"
-            ? f.found.length
+          bb.newItems ? h("span", { class: "tag gives" }, icon("inbox", "sm"), S.givesTag) : null,
+          st.at ? h("span", { class: "hint" }, S.ago(Date.now() - st.at)) : null,
+          // what the sources found last time: a filter like the others (click again, or its ✕ in the list)
+          bb.newItems && st.status !== "todo" && st.status !== "running"
+            ? state.found.length
               ? h(
                   "button",
                   {
@@ -1099,80 +1537,48 @@ function renderDiagram(force = true): void {
                     onclick: () =>
                       setFilter(newOn ? { status: "all", step: null } : { status: "new", step: null }),
                   },
-                  S.found(f.found.length),
+                  S.found(state.found.length),
                 )
               : h("span", { class: "hint" }, S.found(0))
             : null,
-          boxLog("find", f),
+          boxLog(bb.id, st),
         ),
-        settingsLine("find", p.find.label, free, null),
-      ),
-      arrow(p.steps[0].id),
-    );
-  }
-  p.steps.forEach((s, i) => {
-    const counts = state.counts[s.id];
-    const total = BAR.reduce((n, st) => n + counts[st], 0);
-    // every item done here: the whole box turns green
-    const tint = total > 0 && counts.done === total ? "done" : null;
-    boxes.push(
-      h(
-        "div",
-        boxAttrs("box", { step: s.id }, s.id, tint),
-        mixBar(s.id),
-        boxHead(s.label, s, s.id, null),
-        !p.find && i === 0 && (itemsRun()?.queued[s.id] ?? 0) > 0
-          ? boxHint(S.waitingTurn(itemsRun()!.queued[s.id], noun(itemsRun()!.queued[s.id])))
-          : null,
-        boxHint(s.hint),
-        chips(s.id),
         settingsLine(
-          s.id,
-          s.label,
-          p.settings.filter((x) => x.step === s.id),
-          s.id,
+          bb.id,
+          bb.label,
+          p.settings.filter((x) => x.step === bb.id),
+          null,
         ),
-        strip(s.id),
       ),
+      tools,
+      strip(bb.id),
     );
-    if (i < p.steps.length - 1) boxes.push(arrow(p.steps[i + 1].id));
-  });
-  // the end steps: boxes like the others (they only differ in running once, at the end of a run), in lanes
-  // of their own under the steps, joined to the last step by a line (drawConnectors)
-  const after: HTMLElement[] = [];
-  // the end steps are a chain (src/runner.ts runAfter): the first one switched off cuts it, so the ones after
-  // it won't run even with Auto on (until one is asked for by name, which starts the chain again). That is
-  // what the boxes say when no run is going to do them; the ones a run going does or will do (its chain,
-  // src/state.ts) show that instead: never dimmed, solid arrows, the path it takes in the accent colour
-  const chains = state.runs.map((r) => r.chain.map((c) => c.step));
-  const inRun = (id: string) => chains.some((c) => c.includes(id));
-  const nextInRun = (id: string) =>
-    state.runs.some((r) => r.chain.some((c) => c.step === id && c.status === "next"));
-  // between two end steps one after the other in a run's chain
-  const onPath = (from: string, to: string) =>
-    chains.some((c) => c.includes(from) && c[c.indexOf(from) + 1] === to);
-  let offBy: string | null = null;
-  p.after.forEach((a, i) => {
+  } else {
+    const a = b as AfterBlock;
     const st = state.after[a.id];
     const on = settings.after[a.id];
     // Run during a run: that run does it (src/runner.ts alsoAfter), until taken back
     const askedOf = state.runs.find((r) => r.alsoAfter.includes(a.id)) ?? null;
-    const doing = inRun(a.id);
-    const blocked = offBy !== null && on && !doing;
-    if (i > 0) after.push(arrow(a.id, offBy !== null && !doing, onPath(p.after[i - 1].id, a.id)));
-    after.push(
+    const doing = chainView.doing.has(a.id);
+    const blockedBy = chainView.blocked.get(a.id) ?? null;
+    const nextInRun = state.runs.some((r) => r.chain.some((c) => c.step === a.id && c.status === "next"));
+    el = h(
+      "div",
+      // Auto off: plain, whatever it did last; on but cut off by one before it: dimmed, saying why
+      boxAttrs(
+        `box b-once after${blockedBy ? " blocked" : ""}${chosen}`,
+        { after: a.id },
+        a.id,
+        (on || doing) && !blockedBy ? st.status : null,
+      ),
+      grip,
+      h("div", { class: "tile" }, icon("flag", "lg")),
       h(
         "div",
-        // Auto off: plain, whatever it did last; on but cut off by one before it: dimmed, saying why
-        boxAttrs(
-          `box after${blocked ? " blocked" : ""}`,
-          { after: a.id },
-          a.id,
-          (on || doing) && !blocked ? st.status : null,
-        ),
-        boxHead(a.label, a, a.id, st.status),
-        boxHint(a.hint),
-        blocked ? h("div", { class: "hint blocked-why" }, S.wontRun(offBy!)) : null,
+        { class: "body" },
+        boxHead(a.label, a, a.id, st.status, kind),
+        line,
+        blockedBy ? h("div", { class: "hint blocked-why" }, S.wontRun(blockedBy)) : null,
         st.note ? h("div", { class: "note box-note", dir: "auto", title: st.note }, st.note) : null,
         boxError(st),
         h(
@@ -1201,185 +1607,533 @@ function renderDiagram(force = true): void {
                   )
                 : null,
             )
-          : nextInRun(a.id)
+          : nextInRun
             ? // running now in one run and still to come in the other: "next" alone would read as this one
               busyAt(a.id).busy
               ? h("div", { class: "hint queued", title: S.againAfterHelp }, S.againAfter)
               : h("div", { class: "hint queued", title: S.nextInRunHelp }, S.nextInRun)
             : null,
         h("div", { class: "after-controls" }, autoSwitch(a.id, on), endRunButton(a.id, !!askedOf)),
-        strip(a.id),
       ),
+      tools,
+      strip(a.id),
     );
-    if (doing) offBy = null;
-    else if (!on && offBy === null) offBy = a.label;
-  });
-  // the line from the last step into the end steps: on the path of an items run whose chain starts there
-  const thenPath = state.runs.some((r) => r.kind === "items" && r.chain[0]?.step === p.after[0]?.id);
-  flowUnits = after.length ? [boxes, after] : [boxes];
-  perLane = 0; // new boxes: laid out afresh
-  const svg = document.createElementNS(SVG, "svg");
-  svg.setAttribute("class", "connector");
-  svg.setAttribute("aria-hidden", "true");
-  // what had the focus in the diagram gets it back (found by its data-key: a box's settings line after its
-  // popover closed, while the save brings a new snapshot)
-  const el = $("diagram");
-  const focused = el.contains(document.activeElement)
-    ? ((document.activeElement as HTMLElement).dataset.key ?? null)
-    : null;
-  put(
-    el,
-    projectHead(),
+  }
+  if (can) {
+    el.draggable = true;
+    el.addEventListener("dragstart", (e) => {
+      dragging = { list, id: b.id, newItems: list === "before" && (b as BeforeBlock).newItems };
+      const dt = (e as DragEvent).dataTransfer;
+      if (dt) {
+        dt.effectAllowed = "move";
+        dt.setData("text/plain", b.label);
+      }
+      document.body.classList.add("dragging");
+      document.body.classList.toggle("drag-gives", dragging.newItems);
+      requestAnimationFrame(() => el.classList.add("ghost"));
+    });
+    el.addEventListener("dragend", () => {
+      dragging = null;
+      el.classList.remove("ghost");
+      document.body.classList.remove("dragging", "drag-gives");
+    });
+    // a click on the box (not on one of its buttons or fields) opens it to be changed
+    el.addEventListener("click", (e) => {
+      if ((e.target as Element).closest("button, input, select, textarea, label, a, .menu")) return;
+      openEditor(b.id);
+    });
+  }
+  return el;
+}
+
+/** A dragged block dropped on a line: moved there (to the other side of the loop: it changes kind). */
+async function dropAt(list: List, i: number): Promise<void> {
+  const d = dragging;
+  dragging = null;
+  document.body.classList.remove("dragging", "drag-gives");
+  const from = d && findBlock(d.id);
+  // a block that gives the items stays before them
+  if (!d || !from || (d.newItems && list !== "before")) return;
+  let at = i;
+  if (from.list === list) {
+    if (from.i < i) at--; // counted without the block moved
+    if (at === from.i) return;
+  }
+  const r = await edit({ op: "move", list: from.list, id: d.id, to: list, at });
+  if (!r) return;
+  if (editing?.id === d.id) editing = { list, id: d.id };
+  if (from.list !== list)
+    toast(list === "steps" ? S.movedEach(from.block.label) : S.movedOnce(from.block.label, list === "before"));
+}
+
+/** ＋ on a line: a new block typed in place there (its name and command; the rest in the inspector after). */
+function startAdd(list: List, at: number): void {
+  if (!editable()) return;
+  draft = { list, at, el: draftCard(list), focus: true };
+  renderDiagram();
+}
+
+function draftCard(list: List): HTMLElement {
+  const ph = {
+    steps: ["Transcribe", "whisper audio/{id}.mp3 -o text/"],
+    before: ["New episodes", "node find.ts"],
+    after: ["Publish", "pnpm deploy"],
+  }[list];
+  const name = h("input", { class: "field", placeholder: ph[0], "aria-label": S.nameField }) as HTMLInputElement;
+  const cmd = h("input", {
+    class: "field mono",
+    placeholder: ph[1],
+    dir: "ltr",
+    "aria-label": S.commandField,
+  }) as HTMLInputElement;
+  const gives = h("input", { type: "checkbox", role: "switch" }) as HTMLInputElement;
+  const err = h("div", { class: "err", role: "alert" });
+  let saving = false;
+  const ok = async () => {
+    if (!name.value.trim()) return ((err.textContent = S.needName), name.focus());
+    if (!cmd.value.trim()) return ((err.textContent = S.needCommand), cmd.focus());
+    const d = draft;
+    if (!d || saving) return;
+    saving = true;
+    const r = await edit({
+      op: "add",
+      list: d.list,
+      at: d.at,
+      block: { label: name.value, run: cmd.value, ...(d.list === "before" && gives.checked ? { newItems: true } : {}) },
+    });
+    saving = false;
+    if (!r) return;
+    draft = null;
+    // the new block opens in the inspector, for what else it may need (its done file, a retry…)
+    if (r.id) {
+      editing = { list: d.list, id: r.id };
+      editorKey = "";
+      openItem = null;
+    }
+    renderDiagram();
+    // the snapshot with it may have come before this answer: then it opens now, else with that snapshot
+    void renderDetail();
+  };
+  const cancel = () => {
+    draft = null;
+    renderDiagram();
+  };
+  for (const f of [name, cmd]) {
+    f.addEventListener("keydown", (e) => {
+      const k = (e as KeyboardEvent).key;
+      if (k === "Enter") {
+        e.preventDefault();
+        void ok();
+      } else if (k === "Escape") {
+        e.preventDefault(); // this Escape is the field's: it doesn't also close the inspector
+        cancel();
+      }
+    });
+    f.addEventListener("input", () => (err.textContent = ""));
+  }
+  return h(
+    "div",
+    { class: `box draft ${list === "steps" ? "b-each" : "b-once"}` },
     h(
       "div",
-      { class: "flows" },
-      // the lines between lanes, under the boxes (drawConnectors)
-      svg,
-      h("div", { class: "flow" }),
-      after.length
-        ? [
-            h("div", { class: "flow then" }),
-            h(
-              "span",
-              { class: `then-label${thenPath ? " path" : ""}` },
-              S.thenLabel,
-              about(S.thenAbout(noun(2)), S.thenLabel),
-            ),
-          ]
-        : null,
+      { class: "where" },
+      icon(list === "steps" ? "repeat" : "once", "sm"),
+      list === "steps" ? S.newStep : list === "before" ? S.newBefore : S.newAfter,
+    ),
+    h(
+      "div",
+      { class: "row2" },
+      h("label", {}, h("span", {}, S.nameField), name),
+      h("label", {}, h("span", {}, list === "steps" ? S.commandEachField : S.commandField), cmd),
+    ),
+    list === "before"
+      ? h(
+          "label",
+          { class: "switch gives-switch" },
+          gives,
+          h("span", { class: "track", "aria-hidden": "true" }),
+          h("span", {}, S.givesItems),
+        )
+      : null,
+    err,
+    h(
+      "div",
+      { class: "actions" },
+      h("button", { class: "primary small", onclick: () => void ok() }, icon("check", "sm"), S.add),
+      h("button", { class: "small", onclick: cancel }, S.cancel),
+      h("span", { class: "muted small-text push" }, S.enterEsc),
     ),
   );
-  layoutDiagram();
-  if (focused && !el.contains(document.activeElement))
-    el.querySelector<HTMLElement>(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 }
 
-// ---------------------------------------------------------------------------------------------- lanes
-
-/** The diagram's flows as built (boxes, with the arrows between them): the steps, then the end steps. */
-let flowUnits: HTMLElement[][] = [];
-/** How many boxes a lane holds as the flows are laid out now (0: not laid out yet). */
-let perLane = 0;
-/** The arrows that turn, from the end of one lane to the start of the next, with the boxes they join. */
-let turns: { arrow: HTMLElement; from: HTMLElement; to: HTMLElement }[] = [];
-
-/**
- * A box's width: the boxes share their lane's width (as wide as there is room for, like the first boxes the
- * user liked), never narrower than this (then fewer to a lane, the next ones on the next lane).
- */
-const BOX_MIN = 220;
-const BOX_MAX = 420;
-/** The room an arrow between two boxes takes, its pile of waiting items under it. */
-const ARROW_W = 32;
-
-/**
- * Lays the boxes out in lanes that fit the content's width, with no sideways overflow: one lane when they
- * all fit, otherwise as many to a lane as fit, the next lane going on left to right, joined by an arrow
- * that turns down from the end of one lane back to the start of the next (one box per lane on a very
- * narrow content: straight down). The end steps are laid out the same way, under the steps. All boxes take
- * one width, so the lanes line up. Run with every diagram and whenever the content's width changes (the
- * window resized, the inspector opened or closed): the boxes move to other lanes only when the number that
- * fits changed, and the lines are drawn again from where the boxes now are.
- */
-function layoutDiagram(): void {
-  const flows = document.querySelector<HTMLElement>(".flows");
-  const width = flows?.clientWidth ?? 0;
-  if (!flows || !width) return; // not shown (a narrow window's inspector covers it): laid out when it is
-  const most = Math.max(...flowUnits.map((units) => units.filter(isBox).length));
-  const n = Math.max(1, Math.min(most, Math.floor((width + ARROW_W) / (BOX_MIN + ARROW_W))));
-  flows.style.setProperty("--box-w", `${Math.min(BOX_MAX, Math.floor((width - (n - 1) * ARROW_W) / n))}px`);
-  flows.style.setProperty("--arrow-w", `${ARROW_W}px`);
-  if (n !== perLane) {
-    perLane = n;
-    turns = [];
-    const els = flows.querySelectorAll<HTMLElement>(":scope > .flow");
-    flowUnits.forEach((units, i) => arrange(els[i], units, n, flows));
-  }
-  drawConnectors(flows);
-}
-
-const isBox = (el: HTMLElement) => el.classList.contains("box");
-
-/**
- * Puts a flow's boxes in lanes of `n`. An arrow before a box that starts a lane is the turn: it leaves the
- * lanes (only its pile of waiting items shows, placed by drawConnectors beside the line into that box).
- */
-function arrange(flow: HTMLElement, units: HTMLElement[], n: number, flows: HTMLElement): void {
-  const lanes: HTMLElement[] = [];
-  let count = 0;
-  units.forEach((unit, i) => {
-    if (isBox(unit)) {
-      if (!lanes.length || count === n) {
-        lanes.push(h("div", { class: "lane" }));
-        count = 0;
-      }
-      lanes.at(-1)!.append(unit);
-      count++;
-      return;
-    }
-    const turn = count === n;
-    unit.classList.toggle("turn", turn);
-    if (!turn) return lanes.at(-1)!.append(unit);
-    flows.append(unit);
-    turns.push({ arrow: unit, from: units[i - 1], to: units[i + 1] });
+/** The bin on a box: gone from workflow.json, with Undo in the toast (it puts it back as it was). */
+async function removeBlock(id: string): Promise<void> {
+  const at = findBlock(id);
+  if (!at) return;
+  const r = await edit({ op: "remove", list: at.list, id });
+  const removed = r?.removed;
+  if (!removed) return;
+  if (editing?.id === id) closePanel();
+  toast(S.deleted(at.block.label), {
+    label: S.undo,
+    fn: () => void edit({ op: "add", list: at.list, at: at.i, block: removed }),
   });
-  flow.replaceChildren(...lanes);
 }
 
+/** Opens a block in the inspector to be changed (in Edit). */
+function openEditor(id: string): void {
+  const at = findBlock(id);
+  if (!at) return;
+  const opening = panelOpening();
+  const fresh = editing?.id !== id;
+  editing = { list: at.list, id };
+  editorKey = "";
+  openItem = null;
+  openViews.clear();
+  if (live && !(live.item === null && live.step === id)) closeLive(false);
+  renderItems();
+  renderDiagram();
+  void renderDetail().then(() => panelOpened(opening, fresh));
+}
+
+/** For each item, or once per run: the block moves to the other side of the loop (src/edit.ts "move"). */
+async function setKind(id: string, kind: "each" | "once"): Promise<void> {
+  const at = findBlock(id);
+  if (!at || (kind === "each") === (at.list === "steps")) return;
+  const p = snap!.project;
+  let to: List;
+  let pos: number;
+  if (kind === "each") [to, pos] = ["steps", at.list === "before" ? 0 : p.steps.length];
+  // the first step goes before the loop, any other after it
+  else if (at.i === 0 && p.steps.length > 1) [to, pos] = ["before", p.before.length];
+  else [to, pos] = ["after", 0];
+  const r = await edit({ op: "move", list: at.list, id, to, at: pos });
+  if (!r) return;
+  editing = { list: to, id };
+  toast(to === "steps" ? S.movedEach(at.block.label) : S.movedOnce(at.block.label, to === "before"));
+}
+
+/** The item a step is tried on, from the inspector (kept while it stays open). */
+let tryItem: string | null = null;
+/** What the block's panel was drawn from: drawn again only when it changes (a field keeps what is typed). */
+let editorKey = "";
+
 /**
- * The lines measured from the boxes as placed: each turn, from the bottom of a lane's last box back to the
- * top of the next lane's first one (its pile of waiting items beside the line, just above that box), and
- * the line labelled "once at the end" from the last step down into the first end box, so the end steps read
- * as the second half of the same pipeline.
+ * The inspector for a block, in Edit: its name, whether it runs for each item or once, its command and the
+ * rest of its fields, each saved to workflow.json when left (src/edit.ts); and Try, which runs it alone (a
+ * step on one item, a block before or after once) with its log under it.
  */
-function drawConnectors(flows: HTMLElement): void {
-  const svg = flows.querySelector(":scope > svg");
-  if (!svg) return;
-  const box = flows.getBoundingClientRect();
-  // two sets of lines: the plain ones, and those on the path of a run going (its arrows say so: .path)
-  const lines: string[] = [];
-  const path: string[] = [];
-  for (const t of turns) {
-    const line = elbow(t.from.getBoundingClientRect(), t.to.getBoundingClientRect(), box);
-    (t.arrow.classList.contains("path") ? path : lines).push(line.d);
-    t.arrow.style.left = `${line.x2 + 6}px`;
-    t.arrow.style.top = `${line.y2 - 3}px`;
+function renderEditor(): void {
+  const el = $("detail");
+  const at = editing && findBlock(editing.id);
+  if (!at) {
+    el.hidden = true; // just added: it opens with the snapshot that has it
+    return;
   }
-  const label = flows.querySelector<HTMLElement>(".then-label");
-  const last = flowUnits[0]?.filter(isBox).at(-1);
-  const first = flowUnits[1]?.[0];
-  if (label && last && first) {
-    const line = elbow(last.getBoundingClientRect(), first.getBoundingClientRect(), box);
-    (label.classList.contains("path") ? path : lines).push(line.d);
-    label.style.left = `${(line.x1 + line.x2) / 2}px`;
-    label.style.top = `${line.mid}px`;
-  }
-  const draw = (d: string[], cls: string | null) => {
-    const el = document.createElementNS(SVG, "path");
-    el.setAttribute("d", d.join(" "));
-    if (cls) el.setAttribute("class", cls);
-    return el;
+  const { list, i, block: b } = at;
+  editing = { list, id: b.id };
+  const p = snap!.project;
+  const items = snap!.state.items;
+  const ro = !editable();
+  const key = JSON.stringify([
+    list,
+    i,
+    b,
+    ro,
+    p.trusted,
+    p.steps.map((s) => s.id),
+    items.length,
+    live && [live.runId, live.item, live.step],
+    tryItem,
+  ]);
+  if (key === editorKey && !el.hidden) return;
+  editorKey = key;
+  const focusKey = el.contains(document.activeElement)
+    ? ((document.activeElement as HTMLElement).dataset.key ?? null)
+    : null;
+  const set = (field: string) => (e: Event) => {
+    const t = e.target as HTMLInputElement;
+    const value = t.type === "checkbox" ? t.checked : t.type === "number" ? (t.value ? Number(t.value) : null) : t.value;
+    void edit({ op: "set", list, id: b.id, field, value });
   };
-  svg.replaceChildren(draw(lines, null), draw(path, "path"));
+  const kind = list === "steps" ? "each" : "once";
+  const newItems = list === "before" && (b as BeforeBlock).newItems;
+  const where = list === "steps" ? S.whereStep(i + 1, p.steps.length) : list === "before" ? S.whereBefore : S.whereAfter;
+  const tile = h(
+    "div",
+    { class: `tile ${kind}` },
+    list === "steps" ? String(i + 1) : icon(newItems ? "inbox" : list === "before" ? "zap" : "flag", "lg"),
+  );
+  const sect = (label: Child | Child[], ...children: (Child | Child[])[]) =>
+    h("div", { class: "ed-sect" }, h("div", { class: "ed-label" }, label), ...children);
+
+  // Try: a step on one item ("only this step"), a block before alone, an end block (and the Auto ones after)
+  const busy = !p.trusted || snap!.state.runs.length > 0;
+  let tryPart: (Child | Child[])[];
+  const tryRun = async (body: Record<string, unknown>, item: string | null) => {
+    const r = await api<{ runId?: string; busy?: unknown }>("/api/run", { dir: p.dir, ...body }).catch((err) => {
+      fail(err);
+      return null;
+    });
+    if (r?.busy) toast(S.busy);
+    if (r?.runId) showTry(r.runId, item, b.id);
+  };
+  if (list === "steps") {
+    const chosen = items.some((x) => x.id === tryItem) ? tryItem! : (openItem ?? items[0]?.id ?? null);
+    tryPart = chosen
+      ? [
+          h(
+            "div",
+            { class: "try-row" },
+            h("span", { class: "muted" }, S.tryOn),
+            h(
+              "select",
+              {
+                "data-key": "ed:try",
+                "aria-label": S.tryOn,
+                onchange: (e: Event) => {
+                  tryItem = (e.target as HTMLSelectElement).value;
+                },
+              },
+              items
+                .slice(0, 300)
+                .map((x) => h("option", { value: x.id, selected: x.id === chosen }, x.title ? `${x.title} (${x.id})` : x.id)),
+            ),
+            h(
+              "button",
+              {
+                class: "small primary",
+                disabled: busy,
+                title: busy ? (p.trusted ? S.tryBusy : S.trustFirst) : undefined,
+                onclick: () => {
+                  const item = tryItem && items.some((x) => x.id === tryItem) ? tryItem : chosen;
+                  void tryRun({ items: [item], only: b.id }, item);
+                },
+              },
+              icon("play", "sm"),
+              S.run,
+            ),
+          ),
+        ]
+      : [h("div", { class: "help" }, S.tryNoItems)];
+  } else
+    tryPart = [
+      h(
+        "button",
+        {
+          class: "small primary",
+          disabled: busy,
+          title: busy ? (p.trusted ? S.tryBusy : S.trustFirst) : list === "after" ? S.runHelp : undefined,
+          onclick: () => void tryRun(list === "before" ? { onlyBefore: b.id } : { afterFrom: b.id }, null),
+        },
+        icon("play", "sm"),
+        list === "before" ? S.tryOnce : S.run,
+      ),
+    ];
+
+  el.hidden = false;
+  el.classList.remove("step-view");
+  putPanel(
+    el,
+    panelHead(
+      h(
+        "div",
+        { class: "ed-title" },
+        tile,
+        h(
+          "div",
+          { class: "grow" },
+          h("input", {
+            class: "name-field",
+            value: b.label,
+            "data-key": "ed:label",
+            disabled: ro,
+            "aria-label": S.nameField,
+            onchange: set("label"),
+          }),
+          h("div", { class: "muted small-text" }, where),
+        ),
+      ),
+    ),
+    sect(
+      S.runsField,
+      h(
+        "div",
+        { class: "seg wide", role: "group", "aria-label": S.runsField },
+        h(
+          "button",
+          {
+            class: kind === "each" ? "on" : "",
+            "aria-pressed": kind === "each" ? "true" : "false",
+            disabled: ro || newItems,
+            onclick: () => void setKind(b.id, "each"),
+          },
+          icon("repeat", "sm"),
+          S.forEachItem,
+        ),
+        h(
+          "button",
+          {
+            class: kind === "once" ? "on" : "",
+            "aria-pressed": kind === "once" ? "true" : "false",
+            disabled: ro,
+            onclick: () => void setKind(b.id, "once"),
+          },
+          icon("once", "sm"),
+          S.oncePerRun,
+        ),
+      ),
+      h("div", { class: "help" }, newItems ? S.runsGivesHelp : kind === "each" ? S.runsEachHelp : S.runsOnceHelp),
+    ),
+    list === "before"
+      ? h(
+          "div",
+          { class: "ed-sect" },
+          h(
+            "label",
+            { class: "switch ed-switch" },
+            h("input", {
+              type: "checkbox",
+              role: "switch",
+              checked: newItems,
+              disabled: ro,
+              "data-key": "ed:newItems",
+              onchange: set("newItems"),
+            }),
+            h("span", { class: "track", "aria-hidden": "true" }),
+            h("span", {}, h("b", {}, S.givesItems), h("small", {}, S.givesItemsHelp)),
+          ),
+        )
+      : null,
+    sect(
+      [icon("terminal", "sm"), S.commandField],
+      h(
+        "textarea",
+        {
+          class: "field mono",
+          rows: 3,
+          dir: "ltr",
+          "data-key": "ed:run",
+          disabled: ro,
+          "aria-label": S.commandField,
+          onchange: set("run"),
+        },
+        b.run,
+      ),
+      h(
+        "div",
+        { class: "help" },
+        list === "steps" ? S.commandHelpEach : newItems ? S.commandHelpGives : S.commandHelpOnce,
+        b.script
+          ? [
+              " ",
+              h("button", { class: "link", onclick: () => void openFile(b.id) }, icon("code", "sm"), S.openScript),
+            ]
+          : null,
+      ),
+    ),
+    list === "steps"
+      ? [
+          sect(
+            [icon("file", "sm"), S.doneField],
+            h("input", {
+              class: "field mono",
+              value: (b as StepBlock).done ?? "",
+              placeholder: "out/{id}.txt",
+              dir: "ltr",
+              "data-key": "ed:done",
+              disabled: ro,
+              "aria-label": S.doneField,
+              onchange: set("done"),
+            }),
+            h("div", { class: "help" }, S.doneHelp),
+          ),
+          i > 0
+            ? sect(
+                S.retryField,
+                h(
+                  "select",
+                  { class: "field", "data-key": "ed:retry", disabled: ro, "aria-label": S.retryField, onchange: set("retryFrom") },
+                  h("option", { value: "" }, S.retryThis),
+                  p.steps
+                    .slice(0, i)
+                    .map((s) => h("option", { value: s.id, selected: (b as StepBlock).retryFrom === s.id }, s.label)),
+                ),
+              )
+            : null,
+        ]
+      : null,
+    h(
+      "details",
+      { class: "ed-more" },
+      h("summary", {}, icon("chevron", "sm"), S.moreFields),
+      sect(
+        S.hintField,
+        h("input", {
+          class: "field",
+          value: b.hint,
+          dir: "auto",
+          "data-key": "ed:hint",
+          disabled: ro,
+          "aria-label": S.hintField,
+          onchange: set("hint"),
+        }),
+      ),
+      sect(
+        S.aboutField,
+        h(
+          "textarea",
+          { class: "field", rows: 4, dir: "auto", "data-key": "ed:about", disabled: ro, "aria-label": S.aboutField, onchange: set("about") },
+          b.about,
+        ),
+      ),
+      list === "steps"
+        ? sect(
+            S.pauseField,
+            h(
+              "span",
+              { class: "inline" },
+              h("input", {
+                class: "field num",
+                type: "number",
+                min: 0,
+                max: 3600,
+                value: (b as StepBlock).pauseBetween || "",
+                placeholder: "0",
+                "data-key": "ed:pause",
+                disabled: ro,
+                "aria-label": S.pauseField,
+                onchange: set("pauseBetween"),
+              }),
+              h("span", { class: "muted" }, S.seconds),
+            ),
+          )
+        : null,
+    ),
+    sect([icon("play", "sm"), S.tryIt], ...tryPart, live && live.step === b.id ? live.el : null),
+    ro
+      ? null
+      : h(
+          "div",
+          { class: "ed-danger" },
+          h("button", { class: "small danger", onclick: () => void removeBlock(b.id) }, icon("trash", "sm"), S.deleteBlock),
+        ),
+  );
+  if (focusKey && !el.contains(document.activeElement))
+    el.querySelector<HTMLElement>(`[data-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+  placeLive();
 }
 
-/**
- * A line from the bottom of box `a` into the top of box `b` below it, in `box`'s coordinates: down, along
- * the gap between them (rounded corners), down again, an arrowhead. Straight down when one is above the other.
- */
-function elbow(a: DOMRect, b: DOMRect, box: DOMRect) {
-  const x1 = a.left + a.width / 2 - box.left;
-  const x2 = b.left + b.width / 2 - box.left;
-  const y1 = a.bottom - box.top + 2;
-  const y2 = b.top - box.top - 2;
-  const mid = (a.bottom + b.top) / 2 - box.top;
-  const r = Math.max(0, Math.min(8, Math.abs(x1 - x2) / 2, (y2 - y1) / 2));
-  const dir = x2 < x1 ? -1 : 1;
-  const d = `M${x1},${y1} V${mid - r} Q${x1},${mid} ${x1 + dir * r},${mid} H${x2 - dir * r} Q${x2},${mid} ${x2},${mid + r} V${y2} M${x2 - 4},${y2 - 5} L${x2},${y2} L${x2 + 4},${y2 - 5}`;
-  return { d, x1, x2, y2, mid };
+/** A try's log, under Try in the block's panel (following it while it runs), without leaving the panel. */
+function showTry(runId: string, item: string | null, step: string): void {
+  closeLive(false);
+  const l = newLive(runId, item, step, true, null);
+  live = l;
+  renderLive();
+  editorKey = "";
+  void renderDetail().then(() => l.el.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+  void pull(l.token);
 }
-
-const SVG = "http://www.w3.org/2000/svg";
 
 /**
  * An end box's Auto switch (the setting `after.<id>`): on, it runs at the end of every run in which items
@@ -1478,8 +2232,7 @@ function renderRunbar(): void {
 }
 
 const stepName = (id: string) =>
-  [...snap!.project.steps, ...snap!.project.after].find((s) => s.id === id)?.label ??
-  (id === "find" ? (snap!.project.find?.label ?? id) : id);
+  [...snap!.project.before, ...snap!.project.steps, ...snap!.project.after].find((s) => s.id === id)?.label ?? id;
 
 /** A run's chain of end steps and where it is in it: "Commit → Build → Publish · step 2 of 3". */
 function chainText(run: Run): string {
@@ -1591,9 +2344,9 @@ function runPart(run: Run): HTMLElement {
 // ---------------------------------------------------------------------------------------------- items
 
 function shown(): Item[] {
-  const { items, find } = snap!.state;
+  const { items } = snap!.state;
   const words = search.trim().toLowerCase();
-  const found = new Set(find.found);
+  const found = new Set(snap!.state.found);
   return items.filter((i) => {
     if (words && !`${i.id} ${i.title}`.toLowerCase().includes(words)) return false;
     if (filter.status === "all") return true;
@@ -1645,14 +2398,16 @@ function renderItems(): void {
         ? h(
             "button",
             { class: "filter on", onclick: clear },
-            `${p.steps.find((s) => s.id === filter.step)?.label}: ${S.status[filter.status]} ✕`,
+            `${p.steps.find((s) => s.id === filter.step)?.label}: ${S.status[filter.status]}`,
+            icon("x", "sm"),
           )
         : null,
       filter.status === "new"
         ? h(
             "button",
             { class: "filter on", onclick: clear },
-            `${S.foundFilter(p.find?.label ?? S.find, snap!.state.find.found.length)} ✕`,
+            S.foundFilter(p.before.find((b) => b.newItems)?.label ?? S.find, snap!.state.found.length),
+            icon("x", "sm"),
           )
         : null,
     ),
@@ -1822,6 +2577,7 @@ function showItem(id: string): void {
   const opening = panelOpening();
   const changed = openItem !== id;
   const stepLog = live?.item === null;
+  editing = null;
   if (changed) {
     openItem = id;
     openViews.clear();
@@ -1870,11 +2626,14 @@ function closePanel(): void {
   const stepLog = live?.item === null;
   landFlyers(); // the content is about to widen
   openItem = null;
+  const wasEditing = editing !== null;
+  editing = null;
+  editorKey = "";
   openViews.clear();
   if (asking && asking !== "selection") asking = null;
   closeLive(false);
   renderItems();
-  if (stepLog) renderDiagram();
+  if (stepLog || wasEditing) renderDiagram();
   void renderDetail();
   if (hadFocus) {
     const back = returnKey
@@ -1909,6 +2668,7 @@ function putPanel(el: HTMLElement, ...children: (Child | Child[])[]): void {
  */
 async function renderDetail(): Promise<void> {
   const el = $("detail");
+  if (snap && editing) return renderEditor();
   if (!snap || (!openItem && live?.item !== null)) {
     el.hidden = true;
     return;
@@ -2060,8 +2820,7 @@ async function renderDetail(): Promise<void> {
 /** A step's label, from its id (item steps, end steps, the source). */
 function stepLabel(id: string): string {
   if (!snap) return id;
-  if (id === "find") return snap.project.find?.label ?? S.find;
-  return [...snap.project.steps, ...snap.project.after].find((s) => s.id === id)?.label ?? id;
+  return [...snap.project.before, ...snap.project.steps, ...snap.project.after].find((s) => s.id === id)?.label ?? id;
 }
 
 /**
@@ -2104,7 +2863,7 @@ function whatNow(id: string, step: Snapshot["project"]["steps"][number], st: Ste
 function renderStepLog(): void {
   const el = $("detail");
   const l = live!;
-  const st = l.step === "find" ? snap!.state.find : snap!.state.after[l.step];
+  const st = snap!.state.before[l.step] ?? snap!.state.after[l.step];
   const sameRun = st?.runId === l.runId;
   el.hidden = false;
   el.classList.add("step-view"); // all log: it fills the inspector's height
@@ -2212,6 +2971,31 @@ function openLog(
   const opening = panelOpening();
   const fresh = item === null || openItem !== item;
   closeLive(false);
+  editing = null;
+  const l = newLive(runId, item, step, follow, t);
+  live = l;
+  renderLive();
+  if (item) {
+    if (openItem !== item) {
+      openItem = item;
+      openViews.clear();
+    }
+    renderItems(); // its row shows open
+  } else {
+    openItem = null;
+    renderItems();
+    renderDiagram(); // the box's Log shows open
+  }
+  openItemTouched = "";
+  void renderDetail().then(() => {
+    panelOpened(opening, fresh);
+    if (live === l && item) l.el.scrollIntoView({ block: "nearest", behavior: reveal ? "smooth" : "auto" });
+  });
+  void pull(l.token);
+}
+
+/** A log to show (openLog, showTry): empty until pull() brings its text. */
+function newLive(runId: string, item: string | null, step: string, follow: boolean, t: number | null): Live {
   const pre = h("pre", { dir: "auto" });
   const l: Live = {
     runId,
@@ -2235,25 +3019,7 @@ function openLog(
     l.stick = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
     l.scroll = pre.scrollTop;
   });
-  live = l;
-  renderLive();
-  if (item) {
-    if (openItem !== item) {
-      openItem = item;
-      openViews.clear();
-    }
-    renderItems(); // its row shows open
-  } else {
-    openItem = null;
-    renderItems();
-    renderDiagram(); // the box's Log shows open
-  }
-  openItemTouched = "";
-  void renderDetail().then(() => {
-    panelOpened(opening, fresh);
-    if (live === l && item) l.el.scrollIntoView({ block: "nearest", behavior: reveal ? "smooth" : "auto" });
-  });
-  void pull(l.token);
+  return l;
 }
 
 /** Closes the open log (and redraws the panel without it, unless something else is drawn right after). */
@@ -2333,7 +3099,7 @@ function renderLive(): void {
     h("span", { class: "grow" }),
     // in an item's trail: closes just the log (a step's own log view has its Close at the top)
     l.item
-      ? h("button", { class: "link", "aria-label": S.close, title: S.close, onclick: () => closeLive() }, "✕")
+      ? h("button", { class: "link", "aria-label": S.close, title: S.close, onclick: () => closeLive() }, icon("x", "sm"))
       : null,
   );
   l.pre.textContent = l.lines.join("\n") + (l.cur ? `\n${l.cur}` : "") || S.noOutput;

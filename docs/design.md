@@ -9,9 +9,9 @@ find → fetch → prepare → extract → check, then build → deploy.
 Decided with the user (29 Nov 2026):
 
 - Its own project and folder, the user's Electron stack.
-- Watch + control, not a drag-and-drop editor: the pipeline's shape lives in `workflow.json` (rarely
-  changes); what does change (model, reasoning effort, how many at once, publish or not) is settings shown
-  on the diagram's boxes.
+- Watch + control first: what changes often (model, reasoning effort, how many at once, publish or not) is
+  settings shown on the boxes. The pipeline's shape lives in `workflow.json`, and since 1 Dec 2026 its
+  blocks can also be built and changed in the window (Edit, below: blocks created in place, not a wizard).
 - No n8n or other workflow engine: steps are the project's own commands, run on this computer.
 
 ## Words
@@ -19,9 +19,13 @@ Decided with the user (29 Nov 2026):
 - **Item**: one thing that goes through the pipeline (an islamqa episode). Identified by an `id` that is safe
   in a file name (`[A-Za-z0-9_-]+`).
 - **Step**: a command run once per item (`fetch`, `extract`…), in order.
+- **Block**: a step, or a command run once per run, before or after the items. Each block runs either
+  **for each item** (the steps, in the loop) or **once per run** (before the loop, or after it).
+- **Before block**: a command run once per run, before the items (update a tool, pull). One that gives new
+  items (`newItems`) is a **source**: it prints new item ids, how items enter the pipeline. Before 1 Dec 2026
+  the only one was `find`.
 - **After step**: a command run once per run, after the items (`build`, `deploy`), only if an item step
   succeeded in that run.
-- **Find**: a command that prints new item ids; how items enter the pipeline.
 - **Run**: one execution: some items, from some step, then the after steps.
 
 ## `workflow.json`
@@ -34,11 +38,16 @@ Decided with the user (29 Nov 2026):
     // optional: a title shown next to the id, read from a JSON file the steps write
     "title": { "file": "work/{id}/meta.json", "field": "title" }
   },
-  // existing items: every id matching one of these paths ({id} = one path segment)
+  // existing items: every id matching one of these paths ({id} = one path segment); optional: without it,
+  // where the steps' done files are
   "items": ["data/episodes/{id}.json", "work/{id}/meta.json"],
-  // the source: prints new item ids, one per line (optionally "id<TAB>title"); the first box, named by its
-  // "label" (and "hint", "about"); Start runs it first
-  "find": { "run": "node pipeline/find.ts --ids" },
+  // run once per run, before the items, in order: Start runs them first. A source ("newItems") prints new
+  // item ids, one per line (optionally "id<TAB>title"). The older spelling, "find": { "run": … }, is read as
+  // the first of these with the id "find" (the first change to these blocks in the window rewrites it so)
+  "before": [
+    { "id": "tools", "label": "Update yt-dlp", "run": "uv tool upgrade yt-dlp" },
+    { "id": "find", "label": "New lives", "run": "node pipeline/find.ts --ids", "newItems": true }
+  ],
   "steps": [
     {
       "id": "fetch", "label": "Fetch", "hint": "Arabic subtitles",
@@ -99,6 +108,11 @@ Decided with the user (29 Nov 2026):
   project.
 - Setting kinds: `choices` (each sets env vars), `number` (`{ "env": "X", "min", "max" }`), `toggle`,
   `text`. How many items at once is set per step (`atATime`, below).
+- The blocks before run in order on Start (not on a run of failed or chosen items); a failure skips the ones
+  after it (a pull that didn't come through), and the run goes on with the items it had. The ids of every
+  source are the run's new items. With no step for each item, Start is the blocks before, then the ones at
+  the end (unless one before failed). JSON with comments (`//`, `/* */`) and trailing commas, read with
+  jsonc-parser.
 
 ## State, derived each time
 
@@ -287,30 +301,27 @@ hash of the trusted file is kept in the app's settings.
 - Top bar: the window's own title bar (electron-app-stack), with only "Workflow" and the version. Nothing
   else of ours there (the user, 29 Nov 2026): it is for dragging the window and its buttons.
 - **The diagram's heading**: the project's name, which opens the project menu (recent projects, Open
-  folder…, Open workflow.json), and ▶ Start beside it (the same for every workflow). Running a subset is in
+  folder…, New workflow in a folder…, Open workflow.json), Start beside it, and Edit / Locked at its right (the same for every workflow). Running a subset is in
   the items list: "Run these N" for a filter, "Run the N selected" for ticked ones.
-- **The schedule** beside Start: a small button, "⏰ Off" or "⏰ Every day at 23:30 · next: today 23:30"
-  (accent colour when on, red when the last scheduled run failed; "⏰ Not here" and disabled where
+- **The schedule** beside Start: a small button with a clock, "Off" or "Every day at 23:30 · next: today
+  23:30" (accent colour when on, red when the last scheduled run failed; "Not here" and disabled where
   scheduling isn't available, its tooltip says why). It opens a popover (placed like the menus): the time
   (23:30 at first), the days (every day at first, a box per day), how the last scheduled run went (the
   words of its notification), and Turn on, or Save and Turn off. An untrusted project can't be turned on:
   it says to trust its workflow.json first.
-- **The diagram**: one box per step with its counts (done, running, waiting, failed, to do), arrows
-  between. Clicking a count filters the list; a box's ⓘ explains the step (its hint in full first), its
-  script button, a small file icon beside the ⓘ titled "Open the script" (when the step runs a file of the
-  project), opens that file in the user's editor.
-- **Box size** (the user, 29 Nov 2026): the boxes share their lane's width, at least 220 px (the size the
-  user liked; a compact 150–190 px version with settings behind a summary line was tried and undone: they
-  preferred the bigger boxes with their fields on them). The name stays on one line (whole in the tooltip);
-  the hint wraps. When they don't fit, the lanes below take the rest.
-- **Lanes, no sideways scrolling**: the boxes are laid out in lanes that fit the content's width, measured
-  (`layoutDiagram`, again whenever that width changes: the window resized, the inspector opened or closed):
-  one lane when they all fit, otherwise as many to a lane as fit, the next lane going on left to right,
-  joined by a line that turns down from the bottom of a lane's last box, back along the gap, into the top of
-  the next lane's first box; on a very narrow content (from about 360 px) one box per lane, joined by
-  straight down arrows. All boxes take one width, so the lanes line up. The lines are an SVG under the
-  boxes, in the theme's line colour. The pile of items waiting their turn for a step sits under its arrow,
-  or, when that arrow is a turning line, just above the step's box, beside the line into it.
+- **The flow** (the user, 1 Dec 2026, from docs/mockups/blocks-editor.html; it replaced lanes of boxes left
+  to right): the blocks one under the other on a dotted canvas, in the order a run takes them: "Each run
+  starts here" (Start, or the schedule; the run going when there is one), the blocks before the items, the
+  **loop** (a teal dashed frame, "For each episode", with how many), its steps numbered, the blocks after,
+  "Run ends". Per-item blocks are teal, once blocks purple (the tile at their left: the step's number, or
+  what a once block does), each with a small "each item" / "once" tag. Between two blocks a line with an
+  arrow, and beside it the pile of items waiting their turn for the next step. The flow is a column of
+  360–480 px at the left of the content, the run bar and the items beside it; on a narrow content (under
+  860 px) one under the other. Settings with no block are in a "For every run" card above the flow.
+- **A box**: its name and kind, its ⓘ (the hint in full first, then the explanation), its script button
+  ("Open the script", when the block runs a file of the project), its hint or else its command; a step's
+  bar of where its items stand and its counts (a click filters the list), its settings right on it (the user
+  preferred fields on the boxes to a summary behind a click, 29 Nov 2026).
 - **Boxes show how they stand as colour**, not only a pill (CSS variables and color-mix, light and dark):
   - a step's box has a thin bar across its top, split in proportion by its counts (done green, out of date
     purple, running teal, waiting amber, failed red, to do grey); when every item is done there, the whole
@@ -318,12 +329,11 @@ hash of the trusted file is kept in the app's settings.
   - a box that runs once (the source, an end step) is tinted in the colour of its last result (done green,
     failed red, waiting amber); running keeps the teal glow; never run, or an end step with Auto off: plain.
     Its last error shows on one line ("failed: stopped", the whole text as a tooltip and in its log view).
-- **The source's box** shows its last result: its note (when its command reported one) and "N new", the
-  ids it found then (minus those set aside), a link that filters the list to them (removable like the
+- **A source's box** shows its last result: its note (when its command reported one) and "N new", the ids
+  the sources found then (minus those set aside), a link that filters the list to them (removable like the
   others).
-- **The end steps** (commit, build, publish) are boxes like the steps, in lanes of their own under the
-  steps (wrapping the same way): arrows between them, joined to the last step by a line labelled "once at
-  the end" (its ⓘ says why). The only differences, one
+- **The end steps** (commit, build, publish) are boxes like the others, after the loop. The only
+  differences, one
   switch, one button and one status line, each with a fixed wording (the user, 29 Nov 2026: a label that
   flipped with the state, a button that changed name and a third "queued" wording were confusing):
   - **Auto**, a small toggle switch (its tooltip: on, it runs at the end of every run in which items went
@@ -338,9 +348,9 @@ hash of the trusted file is kept in the app's settings.
   solid, and those still to come say **"Next in this run"** (a box running now for one run and still to
   come for the other: "Again after this, for the other run"); the ones it skips keep their normal look.
   The automatic-chain cues (dimmed, "Won't run: X is off", dashed ⇢) are only for end steps no run is
-  going to do. **Its path** is drawn in the accent colour: the arrows between two end steps one after the
-  other in a run's chain, the lines between lanes on it, and the "once at the end" line when an items
-  run's chain starts at the first end box. Colour only, no animation (beyond the dots that already fly).
+  going to do. **Its path** is drawn in the accent colour: the lines between two end steps one after the
+  other in a run's chain, and the line into the first end box when an items run's chain starts there.
+  Colour only, no animation (beyond the dots that already fly).
 - **Items** list: id, title, a dot per step, the last error or note (cut short before the title is, and no
   "2 min ago" column on a narrow content: no row wider than the content); filters (all, unfinished, failed,
   waiting, running, out of date, set aside with its count, and a box's count or the source's "new"),
@@ -357,9 +367,8 @@ hash of the trusted file is kept in the app's settings.
     Enter can go row to row), and back to what opened it when it closes (found again by a `data-key`: the
     list and the boxes are redrawn meanwhile). Rows are reachable with Tab and open with Enter or Space;
     the list keeps the focus on the same row across its live redraws.
-  - Motion: the dots fly over the whole window from the boxes' measured places, so the lanes are laid out
-    and their lines drawn again whenever the content's width changes (a ResizeObserver); a dot to a box in
-    a lane below follows the line there (down, along the gap, down into the box). A dot flies only between
+  - Motion: the dots fly over the whole window from the boxes' measured places, down the line from a box
+    to the next. A dot flies only between
     boxes in sight in the content (not scrolled away, not hidden behind a full-width inspector), and dots in
     flight go when the inspector opens or closes (their boxes moved).
   - The content's sections are at most 1400 px wide, centred: by their own width, not the content's
@@ -386,6 +395,41 @@ hash of the trusted file is kept in the app's settings.
 - The diagram is drawn again only when something it shows changed: during a run the snapshot changes every
   second (each new output line), and a box redrawn under the pointer swallowed clicks.
 
+## Editing in the window (`src/edit.ts`)
+
+Agreed with the user on 30 Nov – 1 Dec 2026, after a wizard was turned down ("I just want the user to create
+blocks"): blocks are created and changed in place, in the flow. docs/mockups/blocks-editor.html is the
+mockup it came from.
+
+- **Edit / Locked** at the right of the heading (kept for the next time, per window): Locked only runs; Edit
+  shows a ＋ on every line between two blocks, a handle and a pen and a bin on each box. Nothing can change
+  while a run goes (it works from the workflow.json it started with): the flow says so.
+- **＋ on a line** adds a block right there, typed in place: its name and its command (and, before the loop,
+  "Its output lines are new items"); Enter adds it, Escape cancels. Where it is says what it is: in the loop
+  a step for each item, outside it a block run once, before or after the items. It then opens in the
+  inspector for the rest.
+- **A box clicked** (or its pen) opens in the inspector: its name; **Runs**: For each item / Once per run
+  (switching moves it to the other side of the loop: the first step goes before it, any other after); a
+  source's switch; its command; a step's done file and retry; under "Description, hint, pause" the rest;
+  **Try**: a step on one item (only that step), a block before alone (a run of just it: what a source finds
+  is recorded, not run), an end block with its Run; its log follows right under it. Each field is saved
+  when left.
+- **Dragged** by its box to another line: moved there; across the loop's edge it changes kind (its fields
+  that don't apply there go: a step's done file in a block run once). A source stays before the loop.
+- **The bin** deletes it, with **Undo** in the toast (it puts the block back as it was, every field).
+- Every change is one request (`POST /api/edit`: add, set, move, remove), made to the version of workflow.json
+  the window shows (a file changed meanwhile: refused, look again), applied to the file's text with
+  jsonc-parser (its comments, order and spacing stay; the blocks next to a change may be reformatted), checked
+  like any workflow.json (a change that would leave it broken is refused, with why), and written whole. What
+  referred to a block that moved or went is dropped rather than refused: a retry from a step no longer
+  before it, a setting shown on a block that is gone. A new block's id comes from its name ("Build site" →
+  `build-site`) and stays when the name changes (the run log and settings refer to it).
+- **Trust**: a change made in the window is the user's own: a trusted project stays trusted with its new
+  commands. A project not trusted yet stays so.
+- **A folder without workflow.json** (Open folder…, or New workflow in a folder…): "Create a workflow here"
+  writes one with its name and no blocks, trusted (nothing in it runs), and opens it in Edit, on an empty
+  loop with "Add the first step".
+
 English strings, kept as keyed objects in one place (`app/ui/strings.ts`), ready for .po translations later
 (node-ts-stack translations) if the app gets other users.
 
@@ -393,6 +437,6 @@ English strings, kept as keyed objects in one place (`app/ui/strings.ts`), ready
 
 - Packaging/updates/release (builder.yml, release workflow): when the user wants to install it, not for a
   first version run from the checkout.
-- Drag-and-drop editing of the pipeline.
+- Editing settings, outputs, item titles and `items` in the window (they are edited in workflow.json).
 - A schedule for a packaged app: the timer runs the checkout's `app/cli.ts` with the system node; a package
   will need its own command line to point at. Other systems than Linux with systemd.

@@ -364,10 +364,11 @@
 
       /* the flow: left to right, wrapping into lanes */
       .flow {
+        position: relative;
         display: flex;
         flex-wrap: wrap;
         align-items: stretch;
-        row-gap: 22px;
+        row-gap: 30px;
         padding: 18px 20px 20px;
         min-width: min-content;
       }
@@ -375,7 +376,7 @@
         display: flex;
         align-items: center;
         flex-wrap: wrap;
-        row-gap: 18px;
+        row-gap: 30px;
       }
       .pill {
         align-self: center;
@@ -431,7 +432,31 @@
         display: flex;
         flex-wrap: wrap;
         align-items: stretch;
-        row-gap: 14px;
+        row-gap: 30px;
+      }
+      /* where a line wraps: the line turns down from the block at the end of one line into the first block of
+         the next (drawTurns), instead of an arrow pointing off the edge */
+      .turns {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        overflow: visible;
+        pointer-events: none;
+        fill: none;
+        stroke-width: 2;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .turns .plain {
+        stroke: var(--line-strong);
+      }
+      .turns .inloop {
+        stroke: color-mix(in srgb, var(--accent) 60%, var(--line-strong));
+      }
+      .arr.turn::before,
+      .arr.turn::after {
+        display: none;
       }
       .loop-empty {
         width: 230px;
@@ -1381,6 +1406,78 @@
         return out;
       }
       function drawFlow() {
+        drawFlowBoxes();
+        drawTurns();
+      }
+
+      /*
+       * The arrows whose next block is on a later line (the flow wrapped there) become a line: down from the
+       * block before, along the gap under its line, down into the top of the next one. A block inside the
+       * loop and one outside: the line goes from or to the loop's frame. Measured from where things are, so
+       * drawn again whenever the flow's width changes.
+       */
+      function drawTurns() {
+        const flow = $(".flow");
+        if (!flow) return;
+        flow.querySelector(".turns")?.remove();
+        const nodes = [...flow.querySelectorAll(".pill, .loop, .box, .loop-empty, .arr")];
+        const things = nodes.filter((n) => !n.classList.contains("arr"));
+        const base = flow.getBoundingClientRect();
+        const r = (el) => el.getBoundingClientRect();
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("class", "turns");
+        const paths = { plain: "", inloop: "" };
+        nodes.forEach((a, k) => {
+          if (!a.classList.contains("arr")) return;
+          a.classList.remove("turn");
+          let prev = nodes
+            .slice(0, k)
+            .reverse()
+            .find((n) => !n.classList.contains("arr") && !n.contains(a));
+          let next = nodes.slice(k + 1).find((n) => !n.classList.contains("arr"));
+          if (!prev || !next || prev.contains(next)) return;
+          // inside the loop, only between two of its steps (the ＋ at its ends stays an arrow)
+          const inLoop = a.closest(".loop");
+          if (inLoop && (!inLoop.contains(prev) || !inLoop.contains(next))) return;
+          // between the loop and a block outside it: from (or to) the loop's frame
+          if (prev.closest(".loop") && !next.closest(".loop")) prev = prev.closest(".loop");
+          const p = r(prev);
+          const q = r(next);
+          if (q.top < p.bottom - 4) return; // the same line: the arrow itself shows the way
+          a.classList.add("turn");
+          // the gap under the line it leaves: below everything that sits beside the block before
+          const lineBottom = Math.max(
+            p.bottom,
+            ...things
+              .filter((t) => t !== prev && !t.contains(prev) && !prev.contains(t))
+              .map(r)
+              .filter((t) => t.top < p.bottom && t.bottom > p.top && t.bottom <= q.top)
+              .map((t) => t.bottom),
+          );
+          const x1 = (prev.classList.contains("loop") ? p.right - 40 : p.left + p.width / 2) - base.left;
+          const x2 = (next.classList.contains("loop") ? q.left + 40 : q.left + q.width / 2) - base.left;
+          const y1 = p.bottom - base.top + 1;
+          const y2 = q.top - base.top - 2;
+          const mid = (lineBottom + q.top) / 2 - base.top;
+          const rad = Math.max(0, Math.min(10, Math.abs(x1 - x2) / 2, (y2 - mid) / 1.5, (mid - y1) / 1.5));
+          const dir = x2 < x1 ? -1 : 1;
+          const d =
+            `M${x1},${y1} V${mid - rad} Q${x1},${mid} ${x1 + dir * rad},${mid} H${x2 - dir * rad} ` +
+            `Q${x2},${mid} ${x2},${mid + rad} V${y2} M${x2 - 5},${y2 - 6} L${x2},${y2} L${x2 + 5},${y2 - 6}`;
+          paths[a.classList.contains("inloop") ? "inloop" : "plain"] += d + " ";
+        });
+        for (const [cls, d] of Object.entries(paths)) {
+          if (!d) continue;
+          const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+          path.setAttribute("class", cls);
+          path.setAttribute("d", d);
+          svg.append(path);
+        }
+        flow.prepend(svg);
+      }
+      new ResizeObserver(() => drawTurns()).observe($("#flowpane"));
+
+      function drawFlowBoxes() {
         const loop = h(
           "div",
           { class: "loop" },

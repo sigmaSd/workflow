@@ -2,7 +2,7 @@ app/ui/dist/
 .claude/worktrees/
 dist/
 .env
-node_modules/
+node_modules
 .vitest/
 # what the app writes inside a project it opens (docs/design.md); here when this checkout is opened as one
 .workflow/

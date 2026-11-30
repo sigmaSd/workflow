@@ -1,0 +1,921 @@
+<!doctype html>
+<!--
+  Mockup (not the app): building a workflow by creating blocks right in the diagram. Open it in a browser.
+  It uses Workflow's own colours and shapes (app/ui/style.css) but runs nothing: "workflow.json saved" and
+  "Try" are pretend. Agreed with the user on 30 Nov 2026 as the way to create and edit workflows from the
+  window, instead of a step-by-step wizard. Light and dark follow the system.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Workflow · blocks editor mockup</title>
+    <style>
+      :root {
+        --bg: #f5f6f8;
+        --panel: #fff;
+        --text: #1d2330;
+        --muted: #6b7280;
+        --line: #e3e6eb;
+        --line-strong: #aeb4bd;
+        --hover: #f8fafb;
+        --chip: #eef0f3;
+        --accent: #1e8fa3;
+        --accent-soft: #e6f4f6;
+        --danger: #b42318;
+        --ok: #18794e;
+        --ok-soft: #e8f5ee;
+        --warn: #b54708;
+        --on-accent: #fff;
+        color-scheme: light;
+        font:
+          14px/1.45 system-ui,
+          "Cantarell",
+          "Noto Sans",
+          sans-serif;
+        color: var(--text);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #15181e;
+          --panel: #1d2129;
+          --text: #e4e7ec;
+          --muted: #9aa3b2;
+          --line: #2f3440;
+          --line-strong: #4a505c;
+          --hover: #242933;
+          --chip: #2b303a;
+          --accent: #3db4c8;
+          --accent-soft: #173a41;
+          --danger: #f97066;
+          --ok: #47cd89;
+          --ok-soft: #15301f;
+          --warn: #fdb022;
+          --on-accent: #0b1d21;
+          color-scheme: dark;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        background: var(--bg);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 5px 12px;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        background: var(--hover);
+      }
+      button.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--on-accent);
+      }
+      button.primary:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--accent) 82%, var(--text));
+      }
+      button.link {
+        border: none;
+        background: none;
+        padding: 0 4px;
+        color: var(--accent);
+      }
+      button.link:hover {
+        text-decoration: underline;
+        background: none;
+      }
+      button.icon {
+        border: none;
+        background: none;
+        padding: 2px 5px;
+        color: var(--muted);
+        font-size: 13px;
+        border-radius: 6px;
+      }
+      button.icon:hover {
+        color: var(--text);
+        background: var(--hover);
+      }
+      input,
+      select,
+      textarea {
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 5px 8px;
+        width: 100%;
+      }
+      input:focus,
+      select:focus,
+      textarea:focus {
+        outline: 2px solid color-mix(in srgb, var(--accent) 50%, transparent);
+        border-color: var(--accent);
+      }
+      .mono {
+        font-family: ui-monospace, "Cascadia Code", "DejaVu Sans Mono", monospace;
+        font-size: 12.5px;
+      }
+      .muted {
+        color: var(--muted);
+      }
+
+      /* the window's own title bar: only the app's name */
+      .titlebar {
+        flex: none;
+        height: 44px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 16px;
+        border-bottom: 1px solid var(--line);
+        background: var(--panel);
+        user-select: none;
+      }
+      .titlebar b {
+        font-weight: 600;
+      }
+      .titlebar span {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      main {
+        flex: 1;
+        display: flex;
+        min-height: 0;
+      }
+      #content {
+        flex: 1;
+        overflow: auto;
+        padding: 18px 24px 40px;
+        scrollbar-width: none;
+      }
+      #content > * {
+        max-width: 1300px;
+        margin-inline: auto;
+      }
+
+      .head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 16px;
+        user-select: none;
+      }
+      .head h1 {
+        margin: 0;
+        font-size: 20px;
+      }
+      .toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 13px;
+      }
+      .saved {
+        margin-inline-start: auto;
+        font-size: 12.5px;
+        color: var(--muted);
+      }
+      .saved.flash {
+        color: var(--ok);
+      }
+
+      .rowlabel {
+        font-size: 12.5px;
+        color: var(--muted);
+        margin: 18px 0 8px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .rowlabel::after {
+        content: "";
+        flex: 1;
+        border-top: 1px dashed var(--line);
+      }
+      .lane {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: stretch;
+        gap: 8px 0;
+      }
+      .arrow {
+        width: 34px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--muted);
+        font-size: 18px;
+        user-select: none;
+      }
+
+      .box {
+        width: 230px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 10px 12px;
+        position: relative;
+        user-select: none;
+      }
+      .box.selected {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+      }
+      .box.dragging {
+        opacity: 0.35;
+      }
+      .box.dropbefore {
+        box-shadow: -4px 0 0 var(--accent);
+      }
+      .box .top {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .box .name {
+        font-weight: 600;
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .box .tools {
+        display: flex;
+        gap: 0;
+        opacity: 0;
+        transition: opacity 0.15s;
+      }
+      .box:hover .tools,
+      .box.selected .tools,
+      .box:focus-within .tools {
+        opacity: 1;
+      }
+      .box .cmd {
+        margin-top: 4px;
+        color: var(--muted);
+        word-break: break-all;
+      }
+      .box .facts {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        margin-top: 8px;
+      }
+      .chip {
+        font-size: 11.5px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: var(--chip);
+        color: var(--muted);
+      }
+      .chip.ok {
+        background: var(--ok-soft);
+        color: var(--ok);
+      }
+      .chip.todo {
+        background: color-mix(in srgb, var(--accent) 14%, transparent);
+        color: var(--accent);
+      }
+      .box .grip {
+        cursor: grab;
+        color: var(--muted);
+        padding: 0 4px 0 0;
+        font-size: 13px;
+      }
+      .box.source {
+        border-style: solid;
+      }
+      .add {
+        width: 230px;
+        min-height: 86px;
+        border: 1.5px dashed var(--line-strong);
+        border-radius: 12px;
+        background: none;
+        color: var(--muted);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        font-size: 13.5px;
+      }
+      .addgroup {
+        display: flex;
+      }
+      .add:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      .add:hover:not(:disabled) {
+        border-color: var(--accent);
+        color: var(--accent);
+        background: var(--accent-soft);
+      }
+      .box.editing {
+        border-color: var(--accent);
+      }
+      .box.editing label {
+        display: block;
+        font-size: 12px;
+        color: var(--muted);
+        margin: 6px 0 3px;
+      }
+      .box.editing .err {
+        color: var(--danger);
+        font-size: 12px;
+        margin-top: 4px;
+        min-height: 16px;
+      }
+      .box.editing .actions {
+        display: flex;
+        gap: 6px;
+        margin-top: 4px;
+      }
+      .locked .add,
+      .locked .addgroup,
+      .locked .tools,
+      .locked .grip {
+        display: none;
+      }
+      .empty-note {
+        color: var(--muted);
+        font-size: 13px;
+        margin: 2px 0 0;
+      }
+
+      /* the inspector on the right: a box's full set of fields, or a try's log */
+      #inspector {
+        flex: none;
+        width: clamp(380px, 36%, 520px);
+        border-inline-start: 1px solid var(--line);
+        background: var(--panel);
+        overflow: auto;
+        padding: 16px 18px 30px;
+        scrollbar-width: none;
+      }
+      #inspector h2 {
+        margin: 0;
+        font-size: 16px;
+      }
+      .ins-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 6px;
+      }
+      .ins-head .grow {
+        flex: 1;
+      }
+      .field {
+        margin-top: 12px;
+      }
+      .field > label {
+        display: block;
+        font-size: 12.5px;
+        font-weight: 600;
+        margin-bottom: 4px;
+      }
+      .field .help {
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 3px;
+      }
+      .field .inline {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      .field .inline input[type="number"] {
+        width: 90px;
+      }
+      details.more {
+        margin-top: 14px;
+        border-top: 1px solid var(--line);
+        padding-top: 8px;
+      }
+      details.more summary {
+        cursor: pointer;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      pre.log {
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 8px 10px;
+        font-size: 12px;
+        white-space: pre-wrap;
+        min-height: 90px;
+        margin: 8px 0 0;
+      }
+      .result {
+        margin-top: 8px;
+        font-size: 13px;
+      }
+      .result.ok {
+        color: var(--ok);
+      }
+
+      .toast {
+        position: sticky;
+        bottom: 12px;
+        margin-top: 16px;
+        width: fit-content;
+        background: var(--text);
+        color: var(--bg);
+        border-radius: 10px;
+        padding: 8px 12px;
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        font-size: 13px;
+      }
+      .toast button {
+        background: none;
+        border-color: color-mix(in srgb, var(--bg) 40%, transparent);
+        color: var(--bg);
+        padding: 2px 9px;
+      }
+      .hintbar {
+        margin-top: 26px;
+        font-size: 12.5px;
+        color: var(--muted);
+        border-top: 1px solid var(--line);
+        padding-top: 10px;
+      }
+      kbd {
+        font-family: inherit;
+        font-size: 11.5px;
+        border: 1px solid var(--line);
+        border-bottom-width: 2px;
+        border-radius: 4px;
+        padding: 0 5px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="titlebar"><b>Workflow</b><span>0.1.0</span></div>
+    <main>
+      <div id="content">
+        <div class="head">
+          <h1>podcast-notes ▾</h1>
+          <button class="primary">▶ Start</button>
+          <button
+            id="lock"
+            class="toggle"
+            title="Editing: add, change, move and delete blocks. Locked: only run."
+          >
+            ✎ Editing
+          </button>
+          <span class="saved" id="saved">New, empty workflow</span>
+        </div>
+
+        <div class="rowlabel">Source · how new items are found (optional)</div>
+        <div class="lane" id="lane-source"></div>
+
+        <div class="rowlabel">Steps · each item goes through them in order</div>
+        <div class="lane" id="lane-steps"></div>
+
+        <div class="rowlabel">Once at the end · after a run, for all items together</div>
+        <div class="lane" id="lane-end"></div>
+
+        <div id="toast"></div>
+        <p class="hintbar">
+          Mockup: try <b>＋ Add a step</b>, type a name and a command, <kbd>Enter</kbd>. Click a block to open
+          all its fields on the right. Drag a block by <b>⠿</b> to reorder. <b>✕</b> deletes (with undo),
+          <b>▶</b> tries it on one item. Nothing really runs or saves here.
+        </p>
+      </div>
+      <aside id="inspector" hidden></aside>
+    </main>
+
+    <script>
+      // Mockup state: three rows of blocks. In the app this is workflow.json, rewritten on every change.
+      const rows = { source: [], steps: [], end: [] };
+      let editing = null; // { row, i } of a block open for its name and command, right in the diagram
+      let selected = null; // { row, i } of the block shown in the inspector
+      let locked = false;
+      let undo = null;
+      let drag = null;
+      let tried = new Map(); // block → { state, log }
+
+      const $ = (s) => document.querySelector(s);
+      function h(tag, attrs = {}, ...kids) {
+        const e = document.createElement(tag);
+        for (const [k, v] of Object.entries(attrs)) {
+          if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+          else if (v === true) e.setAttribute(k, "");
+          else if (v !== false && v != null) e.setAttribute(k, v);
+        }
+        for (const k of kids.flat()) if (k != null && k !== false) e.append(k);
+        return e;
+      }
+      function saved(what) {
+        const s = $("#saved");
+        s.textContent = `workflow.json saved · ${what}`;
+        s.classList.add("flash");
+        setTimeout(() => s.classList.remove("flash"), 900);
+      }
+
+      const PLACE = {
+        source: { name: "New files", cmd: "ls audio/*.mp3" },
+        steps: { name: "Transcribe", cmd: "whisper audio/{id}.mp3 -o text/{id}.txt" },
+        end: { name: "Build", cmd: "pnpm build" },
+      };
+
+      function startAdd(row) {
+        rows[row].push({ name: "", cmd: "", isNew: true, done: "", atATime: "", retryFrom: "", about: "" });
+        editing = { row, i: rows[row].length - 1 };
+        selected = null;
+        draw();
+      }
+
+      function editBox(row, b, i) {
+        const name = h("input", { value: b.name, placeholder: PLACE[row].name, "aria-label": "Name" });
+        const cmd = h("input", {
+          class: "mono",
+          value: b.cmd,
+          placeholder: PLACE[row].cmd,
+          "aria-label": "Command",
+        });
+        const err = h("div", { class: "err" });
+        const finish = () => {
+          if (!name.value.trim()) return ((err.textContent = "Give it a name"), name.focus());
+          if (!cmd.value.trim()) return ((err.textContent = "Add the command it runs"), cmd.focus());
+          b.name = name.value.trim();
+          b.cmd = cmd.value.trim();
+          saved(`${b.isNew ? "added" : "changed"} ${b.name}`);
+          delete b.isNew;
+          editing = null;
+          draw();
+        };
+        const cancel = () => {
+          if (b.isNew) rows[row].splice(i, 1);
+          editing = null;
+          draw();
+        };
+        for (const f of [name, cmd]) {
+          f.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") finish();
+            if (e.key === "Escape") cancel();
+          });
+          f.addEventListener("input", () => (err.textContent = ""));
+        }
+        queueMicrotask(() => (b.name ? cmd : name).focus());
+        return h(
+          "div",
+          { class: "box editing" },
+          h("label", {}, "Name"),
+          name,
+          h("label", {}, row === "source" ? "Command that prints new ids" : "Command ({id} = the item)"),
+          cmd,
+          h("div", { class: "err" }, err),
+          h(
+            "div",
+            { class: "actions" },
+            h("button", { class: "primary", onclick: finish }, "Done"),
+            h("button", { onclick: cancel }, "Cancel"),
+          ),
+        );
+      }
+
+      function viewBox(row, b, i) {
+        const t = tried.get(b);
+        const isSel = selected && selected.row === row && selected.i === i;
+        const box = h(
+          "div",
+          {
+            class: `box ${row === "source" ? "source" : ""} ${isSel ? "selected" : ""}`,
+            tabindex: "0",
+            onclick: (e) => {
+              if (e.target.closest("button")) return;
+              selected = { row, i };
+              draw();
+            },
+          },
+          h(
+            "div",
+            { class: "top" },
+            row !== "source" ? h("span", { class: "grip", title: "Drag to move" }, "⠿") : null,
+            h("span", { class: "name", title: b.name }, b.name),
+            h(
+              "span",
+              { class: "tools" },
+              h("button", { class: "icon", title: "Try on one item", onclick: () => tryIt(row, i) }, "▶"),
+              h(
+                "button",
+                {
+                  class: "icon",
+                  title: "Edit name and command",
+                  onclick: () => ((editing = { row, i }), draw()),
+                },
+                "✎",
+              ),
+              h("button", { class: "icon", title: "Delete", onclick: () => remove(row, i) }, "✕"),
+            ),
+          ),
+          h("div", { class: "cmd mono" }, b.cmd),
+          h(
+            "div",
+            { class: "facts" },
+            row === "steps" ? h("span", { class: "chip todo" }, "3 to do") : null,
+            b.done ? h("span", { class: "chip" }, `done: ${b.done}`) : null,
+            b.atATime ? h("span", { class: "chip" }, `${b.atATime} at a time`) : null,
+            b.retryFrom ? h("span", { class: "chip" }, `retry from ${b.retryFrom}`) : null,
+            row === "end" ? h("span", { class: "chip" }, "Auto") : null,
+            t?.state === "ok"
+              ? h("span", { class: "chip ok" }, "✓ tried")
+              : t?.state === "running"
+                ? h("span", { class: "chip todo" }, "trying…")
+                : null,
+          ),
+        );
+        if (row !== "source" && !locked) {
+          box.draggable = true;
+          box.addEventListener("dragstart", () => {
+            drag = { row, i };
+            box.classList.add("dragging");
+          });
+          box.addEventListener("dragend", () => box.classList.remove("dragging"));
+          box.addEventListener("dragover", (e) => {
+            if (drag?.row === row) {
+              e.preventDefault();
+              box.classList.add("dropbefore");
+            }
+          });
+          box.addEventListener("dragleave", () => box.classList.remove("dropbefore"));
+          box.addEventListener("drop", (e) => {
+            e.preventDefault();
+            if (drag?.row !== row || drag.i === i) return;
+            const [moved] = rows[row].splice(drag.i, 1);
+            rows[row].splice(i, 0, moved);
+            saved(`moved ${moved.name}`);
+            selected = null;
+            draw();
+          });
+        }
+        return box;
+      }
+
+      function remove(row, i) {
+        const [b] = rows[row].splice(i, 1);
+        undo = { row, i, b };
+        selected = null;
+        saved(`removed ${b.name}`);
+        draw();
+      }
+
+      function tryIt(row, i) {
+        const b = rows[row][i];
+        selected = { row, i };
+        tried.set(b, { state: "running", log: `$ ${b.cmd.replaceAll("{id}", "ep-101")}\n` });
+        draw();
+        const lines =
+          row === "source"
+            ? ["ep-101", "ep-102", "ep-103", "3 items found"]
+            : row === "steps"
+              ? ["working on ep-101…", "wrote the step's file", "exit 0"]
+              : ["working…", "exit 0"];
+        lines.forEach((l, k) =>
+          setTimeout(
+            () => {
+              tried.get(b).log += `${l}\n`;
+              if (k === lines.length - 1) tried.get(b).state = "ok";
+              draw();
+            },
+            500 * (k + 1),
+          ),
+        );
+      }
+
+      function lane(row, label) {
+        const el = $(`#lane-${row}`);
+        el.replaceChildren();
+        rows[row].forEach((b, i) => {
+          if (i && row !== "source") el.append(h("div", { class: "arrow" }, "→"));
+          el.append(
+            editing && editing.row === row && editing.i === i ? editBox(row, b, i) : viewBox(row, b, i),
+          );
+        });
+        if (row === "source" && rows.source.length) return;
+        const add = h(
+          "button",
+          { class: "add", disabled: editing !== null, onclick: () => startAdd(row) },
+          "＋",
+          label,
+        );
+        el.append(
+          rows[row].length && row !== "source"
+            ? h("div", { class: "addgroup" }, h("div", { class: "arrow" }, "→"), add)
+            : add,
+        );
+      }
+
+      function inspector() {
+        const ins = $("#inspector");
+        if (!selected || !rows[selected.row][selected.i]) return (ins.hidden = true);
+        const { row, i } = selected;
+        const b = rows[row][i];
+        const t = tried.get(b);
+        const set = (k) => (e) => {
+          b[k] = e.target.value;
+          saved(`changed ${b.name}`);
+          drawLanes();
+        };
+        const before = rows.steps.slice(0, i).map((s) => s.name);
+        ins.hidden = false;
+        ins.replaceChildren(
+          ...[
+            h(
+              "div",
+              { class: "ins-head" },
+              h("h2", {}, b.name),
+              h("span", { class: "grow" }),
+              h("button", { class: "link", onclick: () => ((selected = null), draw()) }, "Close"),
+            ),
+            h(
+              "div",
+              { class: "muted", style: "font-size:12.5px" },
+              row === "source"
+                ? "Source"
+                : row === "steps"
+                  ? `Step ${i + 1} of ${rows.steps.length}`
+                  : "Once at the end",
+            ),
+            h(
+              "div",
+              { class: "field" },
+              h("label", {}, "Name"),
+              h("input", {
+                value: b.name,
+                onchange: (e) => ((b.name = e.target.value), saved(`renamed ${b.name}`), draw()),
+              }),
+            ),
+            h(
+              "div",
+              { class: "field" },
+              h("label", {}, "Command"),
+              h("input", { class: "mono", value: b.cmd, onchange: set("cmd") }),
+              h(
+                "div",
+                { class: "help" },
+                "Runs in the project folder. {id} is the item; scripts can also read WORKFLOW_ITEM.",
+              ),
+            ),
+            row === "steps"
+              ? [
+                  h(
+                    "div",
+                    { class: "field" },
+                    h("label", {}, "Done when this file exists"),
+                    h("input", {
+                      class: "mono",
+                      value: b.done,
+                      placeholder: "text/{id}.txt",
+                      onchange: set("done"),
+                    }),
+                    h(
+                      "div",
+                      { class: "help" },
+                      "Optional. Without it, a step counts as done once it ran without error.",
+                    ),
+                  ),
+                  h(
+                    "div",
+                    { class: "field" },
+                    h("label", {}, "At a time"),
+                    h(
+                      "div",
+                      { class: "inline" },
+                      h("input", {
+                        type: "number",
+                        min: 1,
+                        value: b.atATime,
+                        placeholder: "∞",
+                        onchange: set("atATime"),
+                      }),
+                      h("span", { class: "muted" }, "items at this step at once (empty: no limit)"),
+                    ),
+                  ),
+                  before.length
+                    ? h(
+                        "div",
+                        { class: "field" },
+                        h("label", {}, "If it fails, retry from"),
+                        h(
+                          "select",
+                          { onchange: set("retryFrom") },
+                          h("option", { value: "" }, "this step"),
+                          before.map((n) => h("option", { value: n, selected: b.retryFrom === n }, n)),
+                        ),
+                      )
+                    : null,
+                ]
+              : null,
+            h(
+              "details",
+              { class: "more" },
+              h("summary", {}, "More: description, outputs, pause between starts, settings"),
+              h(
+                "div",
+                { class: "field" },
+                h("label", {}, "Description (the ⓘ)"),
+                h("textarea", { rows: 3, onchange: set("about") }, b.about),
+              ),
+              h(
+                "div",
+                { class: "field" },
+                h("label", {}, "Outputs to show"),
+                h("input", { class: "mono", placeholder: "Transcript = text/{id}.txt" }),
+              ),
+            ),
+            h(
+              "div",
+              { class: "field" },
+              h("label", {}, "Try it"),
+              h(
+                "button",
+                { onclick: () => tryIt(row, i) },
+                row === "end" ? "▶ Run it once" : "▶ Try on ep-101",
+              ),
+              t ? h("pre", { class: "log mono" }, t.log) : null,
+              t?.state === "ok" ? h("div", { class: "result ok" }, "✓ Worked in 1.5 s") : null,
+            ),
+          ]
+            .flat()
+            .filter(Boolean),
+        );
+      }
+
+      function drawLanes() {
+        document.body.classList.toggle("locked", locked);
+        lane("source", " Add a source");
+        lane("steps", rows.steps.length ? " Add a step" : " Add a step");
+        lane("end", " Add one");
+      }
+
+      function draw() {
+        drawLanes();
+        inspector();
+        const t = $("#toast");
+        t.replaceChildren();
+        if (undo)
+          t.append(
+            h(
+              "div",
+              { class: "toast" },
+              `Removed ${undo.b.name}`,
+              h(
+                "button",
+                {
+                  onclick: () => (
+                    rows[undo.row].splice(undo.i, 0, undo.b),
+                    saved(`put back ${undo.b.name}`),
+                    (undo = null),
+                    draw()
+                  ),
+                },
+                "Undo",
+              ),
+              h("button", { onclick: () => ((undo = null), draw()) }, "✕"),
+            ),
+          );
+      }
+
+      $("#lock").addEventListener("click", () => {
+        locked = !locked;
+        editing = null;
+        $("#lock").textContent = locked ? "🔒 Locked" : "✎ Editing";
+        draw();
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && selected && !editing) ((selected = null), draw());
+      });
+      draw();
+    </script>
+  </body>
+</html>

@@ -329,6 +329,7 @@ export async function startWorkflow(): Promise<void> {
       ),
     ),
   );
+  await loadLayout();
   setupPanes();
   reasonField.addEventListener("keydown", (e) => {
     if (e.key === "Enter") void confirmAside();
@@ -354,6 +355,7 @@ export async function startWorkflow(): Promise<void> {
 }
 
 async function open(dir: string): Promise<void> {
+  applySizes(dir);
   source?.close();
   closeLive(false);
   snap = null;
@@ -1222,32 +1224,53 @@ function renderDiagram(force = true): void {
  * narrow for the two side by side keeps the list below.
  */
 const NARROW = 1100;
-const keyOf = { dock: "workflow.dock", flowH: "workflow.flowHeight", sideW: "workflow.sideWidth" };
-function stored(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
+
+/**
+ * The layout kept by the app (src/layout.ts, GET/POST /api/layout), not the browser's storage: the window's
+ * address changes at each launch, and that storage with it. The dock and Edit/Locked are the window's; the
+ * two sizes are each workflow's.
+ */
+type Sizes = { flowHeight?: number; sideWidth?: number };
+type Layout = { dock?: "bottom" | "right"; edit?: boolean; projects: Record<string, Sizes> };
+let layout: Layout = { projects: {} };
+/** The project whose sizes are shown (set by open(), before its snapshot comes). */
+let layoutDir: string | null = null;
+
+async function loadLayout(): Promise<void> {
+  layout = await api<Layout>("/api/layout").catch(() => ({ projects: {} }));
+  dock = layout.dock ?? "right";
+  editMode = layout.edit ?? false;
 }
-function store(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    /* storage refused: for this window only */
-  }
+
+/** Keeps a change: `dock`/`edit` for the window, `flowHeight`/`sideWidth` for the open project. */
+function saveLayout(values: { dock?: "bottom" | "right"; edit?: boolean } | Sizes): void {
+  const sizes = "flowHeight" in values || "sideWidth" in values;
+  if (sizes && !layoutDir) return;
+  if (sizes) Object.assign((layout.projects[layoutDir!] ??= {}), values);
+  else Object.assign(layout, values);
+  void api("/api/layout", sizes ? { dir: layoutDir, ...values } : values).catch(() => {
+    /* not kept: this window still has it */
+  });
 }
-let dock: "bottom" | "right" = stored(keyOf.dock) === "bottom" ? "bottom" : "right";
+
+/** A project opened: its own sizes, or the defaults (the flow then fits itself on its first drawing). */
+function applySizes(dir: string): void {
+  layoutDir = dir;
+  const { flowHeight: fh, sideWidth: sw } = layout.projects[dir] ?? {};
+  const root = document.documentElement.style;
+  if (fh) root.setProperty("--flow-h", `${fh}px`);
+  else root.removeProperty("--flow-h");
+  if (sw) root.setProperty("--side-w", `${sw}px`);
+  else root.removeProperty("--side-w");
+  flowSized = false;
+}
+
+let dock: "bottom" | "right" = "right";
 const placed = () => (window.innerWidth < NARROW ? "bottom" : dock);
-/** The flow's height is set once, to its own height, unless one was chosen before (fitFlowFirst). */
+/** The flow's height is set once per project opened, to its own height, unless one was chosen (fitFlowFirst). */
 let flowSized = false;
 
 function setupPanes(): void {
-  const root = document.documentElement;
-  const h0 = Number(stored(keyOf.flowH));
-  const w0 = Number(stored(keyOf.sideW));
-  if (h0) root.style.setProperty("--flow-h", `${h0}px`);
-  if (w0) root.style.setProperty("--side-w", `${w0}px`);
   applyDock();
   window.addEventListener("resize", applyDock);
   // the lines where the flow wraps are measured: drawn again whenever its width changes
@@ -1260,9 +1283,16 @@ function setupPanes(): void {
     const [x0, y0] = [e.clientX, e.clientY];
     const fh = $("flowpane").offsetHeight;
     const sw = $("lowerpane").offsetWidth;
-    const move = (ev: PointerEvent) =>
-      placed() === "right" ? setSideW(sw - (ev.clientX - x0)) : setFlowH(fh + ev.clientY - y0);
+    // kept when the drag ends, not at each move
+    let last: Sizes = {};
+    const move = (ev: PointerEvent) => {
+      last =
+        placed() === "right"
+          ? { sideWidth: setSideW(sw - (ev.clientX - x0)) }
+          : { flowHeight: setFlowH(fh + ev.clientY - y0) };
+    };
     const up = () => {
+      if (Object.keys(last).length) saveLayout(last);
       divider.classList.remove("drag");
       divider.removeEventListener("pointermove", move);
       divider.removeEventListener("pointerup", up);
@@ -1271,31 +1301,36 @@ function setupPanes(): void {
     divider.addEventListener("pointerup", up);
   });
   divider.addEventListener("dblclick", () =>
-    placed() === "right" ? setSideW($("panes").clientWidth * 0.4) : setFlowH(flowHeight()),
+    saveLayout(
+      placed() === "right"
+        ? { sideWidth: setSideW($("panes").clientWidth * 0.4) }
+        : { flowHeight: setFlowH(flowHeight()) },
+    ),
   );
 }
 
 /** The flow's own height (what it takes without scrolling). */
 const flowHeight = () => ($("diagram").offsetHeight || 200) + 2;
 
-function setFlowH(px: number, keep = true): void {
+/** The flow's height, within what the window allows (kept by the caller: saveLayout). */
+function setFlowH(px: number): number {
   const max = $("panes").clientHeight - 140;
   const v = Math.round(Math.max(110, Math.min(max, px)));
   document.documentElement.style.setProperty("--flow-h", `${v}px`);
-  if (keep) store(keyOf.flowH, String(v));
+  return v;
 }
 
-function setSideW(px: number): void {
+function setSideW(px: number): number {
   const max = $("panes").clientWidth - 340;
   const v = Math.round(Math.max(340, Math.min(max, px)));
   document.documentElement.style.setProperty("--side-w", `${v}px`);
-  store(keyOf.sideW, String(v));
+  return v;
 }
 
-/** The first time a flow is drawn: at its own height (at most two thirds), unless a height was chosen. */
+/** A project's flow drawn the first time: at its own height (at most two thirds), unless one was chosen. */
 function fitFlowFirst(): void {
-  if (stored(keyOf.flowH)) return;
-  setFlowH(Math.min(flowHeight(), $("panes").clientHeight * 0.66), false);
+  if (layoutDir && layout.projects[layoutDir]?.flowHeight) return;
+  setFlowH(Math.min(flowHeight(), $("panes").clientHeight * 0.66));
 }
 
 function applyDock(): void {
@@ -1304,7 +1339,7 @@ function applyDock(): void {
 
 function setDock(d: "bottom" | "right"): void {
   dock = d;
-  store(keyOf.dock, d);
+  saveLayout({ dock: d });
   if (d === "right" && window.innerWidth < NARROW) toast(S.tooNarrow);
   landFlyers();
   applyDock();
@@ -1436,21 +1471,11 @@ type AfterBlock = Snapshot["project"]["after"][number];
 type Block = BeforeBlock | StepBlock | AfterBlock;
 
 /** Edit (blocks can be added, changed, moved, deleted) or Locked (only run): the user's choice, kept. */
-let editMode = (() => {
-  try {
-    return localStorage.getItem("workflow.edit") === "1";
-  } catch {
-    return false;
-  }
-})();
+let editMode = false;
 
 function setEditMode(on: boolean, redraw = true): void {
   editMode = on;
-  try {
-    localStorage.setItem("workflow.edit", on ? "1" : "0");
-  } catch {
-    /* storage refused: for this window only */
-  }
+  saveLayout({ edit: on });
   // a block's page stays open: read-only in Locked
   if (!on) draft = null;
   if (redraw && snap) render();

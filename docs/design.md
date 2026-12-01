@@ -268,6 +268,8 @@ through the shell RPC channel.
 
 API (all JSON, project = its folder path):
 
+- `GET /api/layout`, `POST /api/layout {dock?, edit?, dir?, flowHeight?, sideWidth?}`: the window's layout
+  (a size `null` forgets it; forgetting a project forgets its sizes).
 - `GET /api/projects`: recent projects. `POST /api/projects/open {dir}`: reads its `workflow.json`.
 - `GET /api/state?project=`: config, items with per-step status, counts, the runs going (`state.runs`: each
   with its `kind`, progress, chain, and what it waits for), which of them are this app's (`here`), and the
@@ -313,9 +315,12 @@ hash of the trusted file is kept in the app's settings.
   "I could see everything with one glance" left to right, and the column scrolled away with the list):
   the **flow** on top, the whole width, scrolling on its own; under it (or beside it) the **lower pane**: the
   run bar and the items list, or what was clicked in the list's place, with "Back to the list". Between
-  them a **divider** to drag (the flow's height, or the lower pane's width beside it; each kept; a
-  double-click: the flow at its own height, or the pane back to 40%). The first time, the flow takes its
-  own height (at most two thirds).
+  them a **divider** to drag (the flow's height, or the lower pane's width beside it; each kept per
+  workflow, saved when the drag ends; a double-click: the flow at its own height, or the pane back to 40%).
+  The first time a workflow opens, its flow takes its own height (at most two thirds).
+- **Kept through a restart** (the user, 1 Dec 2026): the layout is in the app's data, `layout.json`
+  (src/layout.ts), not the browser's storage, which follows the window's address and so its port, new at
+  each launch. The dock and Edit/Locked are the window's; the two sizes are each workflow's.
 - **Docking**: two small buttons at the top right of the lower pane put it beside the flow, on the right (the
   default), or below it (kept). Under 1100 px wide it stays below whatever was chosen.
 - **The flow**: the blocks left to right on a dotted canvas, in the order a run takes them: Start (with the
@@ -405,7 +410,7 @@ Agreed with the user on 30 Nov – 1 Dec 2026, after a wizard was turned down ("
 blocks"): blocks are created and changed in place, in the flow. docs/mockups/blocks-editor.html is the
 mockup it came from.
 
-- **Edit / Locked** at the right of the heading (kept for the next time, per window): Locked only runs; Edit
+- **Edit / Locked** at the right of the heading (kept for the next time, for the window): Locked only runs; Edit
   shows a ＋ on every line between two blocks, a handle and a pen and a bin on each box. Nothing can change
   while a run goes (it works from the workflow.json it started with): the flow says so. A block clicked in
   Locked, or during a run, opens its page read-only, saying why (the user, 1 Dec 2026).

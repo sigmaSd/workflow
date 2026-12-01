@@ -35,6 +35,7 @@ import { cleanValue, effective } from "./settings.ts";
 import { computeState } from "./state.ts";
 import { insideProject } from "./events.ts";
 import { describe, summarize } from "./notify.ts";
+import { forgetLayout, readLayout, updateLayout } from "./layout.ts";
 import { applyEdit, EditError, type EditOp, LISTS, newWorkflow } from "./edit.ts";
 import { cleanWhen, DEFAULT_WHEN, ScheduleError, type ScheduleState, type Scheduler } from "./schedule.ts";
 
@@ -116,7 +117,15 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
     } catch (err) {
       // a folder without a workflow.json: the window offers to make one there
       if (!existsSync(join(dir, CONFIG_FILE)) && isDir(dir))
-        return json({ error: "workflow.json has problems", problems: [`no ${CONFIG_FILE} in this folder`], missing: true, dir }, 422);
+        return json(
+          {
+            error: "workflow.json has problems",
+            problems: [`no ${CONFIG_FILE} in this folder`],
+            missing: true,
+            dir,
+          },
+          422,
+        );
       return configError(err);
     }
     const s = load();
@@ -141,6 +150,18 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
       case "GET /api/hello":
         return json({ ok: true, version: opts.version });
 
+      // the window's layout (src/layout.ts): the dock, Edit/Locked, and each project's sizes
+      case "GET /api/layout":
+        return json(readLayout(opts.dataDir));
+      case "POST /api/layout": {
+        const dir = str(body.dir);
+        if (dir && !load().recent.includes(dir)) return json({ error: "unknown project" }, 404);
+        try {
+          return json(updateLayout(opts.dataDir, body, dir));
+        } catch (err) {
+          return json({ error: (err as Error).message }, 400);
+        }
+      }
       case "GET /api/projects": {
         const s = load();
         return json({
@@ -169,7 +190,11 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         if (!dir || !isDir(dir)) return json({ error: "no such folder" }, 400);
         const file = join(dir, CONFIG_FILE);
         if (existsSync(file)) return json({ error: "this folder already has a workflow.json" }, 409);
-        const name = basename(dir).toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[^a-z]+/, "") || "workflow";
+        const name =
+          basename(dir)
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, "-")
+            .replace(/^[^a-z]+/, "") || "workflow";
         writeFileSync(file, newWorkflow(name));
         // nothing in it can run yet: trusted as it is, so the first blocks don't ask (edits keep the trust)
         const config = loadConfig(dir);
@@ -194,6 +219,7 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         const dir = str(body.dir);
         s.recent = s.recent.filter((d) => d !== dir);
         if (dir) delete s.trusted[dir];
+        if (dir) forgetLayout(opts.dataDir, dir);
         if (s.last === dir) s.last = s.recent[0] ?? null;
         save(s);
         return json({ ok: true });
@@ -259,7 +285,8 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         // Run on a box before the items: that block alone
         const onlyBefore = str(body.onlyBefore);
         if (onlyBefore) {
-          if (!p.config.before.some((b) => b.id === onlyBefore)) return json({ error: "bad run request" }, 400);
+          if (!p.config.before.some((b) => b.id === onlyBefore))
+            return json({ error: "bad run request" }, 400);
           const h = startRun(p.config, { items: [], onlyBefore, by: "window" });
           return "busy" in h ? json({ busy: h.busy }, 409) : json({ runId: h.runId });
         }
@@ -378,7 +405,8 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
         if (body.version !== p.config.version)
           return json({ error: "workflow.json changed meanwhile: look at it again", changed: true }, 409);
         // a run going works from the workflow.json it started with: blocks change between runs
-        if (readLocks(dir).length) return json({ error: "a run is going: change the blocks once it is over" }, 409);
+        if (readLocks(dir).length)
+          return json({ error: "a run is going: change the blocks once it is over" }, 409);
         const op = body.op as EditOp;
         if (!op || typeof op !== "object" || !LISTS.includes(op.list))
           return json({ error: "bad change" }, 400);

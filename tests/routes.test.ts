@@ -284,3 +284,32 @@ test("api: a folder without workflow.json gets one, named after it and trusted, 
   expect((await call("POST", "/api/projects/create", { dir: empty }))?.status).toBe(409);
   expect((await call("POST", "/api/projects/create", { dir: join(empty, "nope") }))?.status).toBe(400);
 });
+
+test("api: the window's layout is kept, each project's sizes apart, and refused when it can't be one", async () => {
+  const { dir, call } = setup();
+  expect((await call("GET", "/api/layout"))?.data).toEqual({ projects: {} });
+  // sizes only for a project the user opened
+  expect((await call("POST", "/api/layout", { dir, flowHeight: 300 }))?.status).toBe(404);
+  await call("POST", "/api/projects/open", { dir });
+  expect((await call("POST", "/api/layout", { dir, flowHeight: 300.4 }))?.status).toBe(200);
+  await call("POST", "/api/layout", { dir, sideWidth: 520 });
+  await call("POST", "/api/layout", { dock: "bottom", edit: true });
+  expect((await call("GET", "/api/layout"))?.data).toEqual({
+    dock: "bottom",
+    edit: true,
+    projects: { [dir]: { flowHeight: 300, sideWidth: 520 } },
+  });
+  for (const bad of [
+    { dock: "left" },
+    { edit: 1 },
+    { flowHeight: 300 },
+    { dir, sideWidth: -4 },
+    { color: "red" },
+  ])
+    expect((await call("POST", "/api/layout", bad))?.status).toBe(400);
+  // a size forgotten, then the project
+  await call("POST", "/api/layout", { dir, sideWidth: null });
+  expect((await call("GET", "/api/layout"))?.data.projects).toEqual({ [dir]: { flowHeight: 300 } });
+  await call("POST", "/api/projects/forget", { dir });
+  expect((await call("GET", "/api/layout"))?.data.projects).toEqual({});
+});

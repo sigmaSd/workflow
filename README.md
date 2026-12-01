@@ -11,8 +11,8 @@ boxes (model, how many at once…). Everything is in [docs/design.md](docs/desig
 
 ## Building a workflow in the window
 
-The window has two panes: the flow on top, left to right, and the list below it (or beside it: the two small
-buttons at the list's top right; drag the bar between them to share the room). What you click opens in the
+The window has two panes: the flow, left to right, and the list beside it on the right (or below it: the two
+small buttons at the list's top right; drag the bar between them to share the room). What you click opens in the
 list's place, with "Back to the list".
 
 Switch to **Edit** (top right, beside Locked). A **＋** on the arrow between two blocks adds one there: type

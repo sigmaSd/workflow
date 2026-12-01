@@ -316,8 +316,8 @@ hash of the trusted file is kept in the app's settings.
   them a **divider** to drag (the flow's height, or the lower pane's width beside it; each kept; a
   double-click: the flow at its own height, or the pane back to 40%). The first time, the flow takes its
   own height (at most two thirds).
-- **Docking**: two small buttons at the top right of the lower pane put it below the flow or beside it, on
-  the right (kept). Under 1100 px wide it stays below whatever was chosen.
+- **Docking**: two small buttons at the top right of the lower pane put it beside the flow, on the right (the
+  default), or below it (kept). Under 1100 px wide it stays below whatever was chosen.
 - **The flow**: the blocks left to right on a dotted canvas, in the order a run takes them: Start (with the
   schedule's time when there is one; "Running" while a run goes), the blocks before the items, the **loop**
   (a teal dashed frame, "For each episode · N, one behind the other"), its steps numbered, the blocks

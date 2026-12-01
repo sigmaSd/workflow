@@ -84,7 +84,15 @@ type Snapshot = {
       /** It has a script the box can open (its script button). */
       script: boolean;
     }[];
-    after: { id: string; label: string; hint: string; about: string; run: string; on: boolean; script: boolean }[];
+    after: {
+      id: string;
+      label: string;
+      hint: string;
+      about: string;
+      run: string;
+      on: boolean;
+      script: boolean;
+    }[];
     settings: Setting[];
     trusted: boolean;
     hash: string;
@@ -309,7 +317,13 @@ export async function startWorkflow(): Promise<void> {
           "div",
           { id: "lowerpane", class: "lowerpane" },
           h("section", { id: "runbar", class: "runbar", hidden: true }),
-          h("aside", { id: "detail", class: "inspector", hidden: true, tabindex: -1, "aria-label": S.inspector }),
+          h("aside", {
+            id: "detail",
+            class: "inspector",
+            hidden: true,
+            tabindex: -1,
+            "aria-label": S.inspector,
+          }),
           h("section", { id: "items", class: "items" }),
         ),
       ),
@@ -390,7 +404,12 @@ function renderEmpty(err?: unknown): void {
         h(
           "div",
           { class: "empty-actions" },
-          h("button", { class: "primary", title: S.createHelp, onclick: () => void create(missing) }, icon("plus", "sm"), S.createHere),
+          h(
+            "button",
+            { class: "primary", title: S.createHelp, onclick: () => void create(missing) },
+            icon("plus", "sm"),
+            S.createHere,
+          ),
           h("button", { onclick: pick }, S.openProject),
         ),
       ),
@@ -556,13 +575,23 @@ function modeToggle(): HTMLElement {
     { class: "seg mode", role: "group", "aria-label": S.edit },
     h(
       "button",
-      { class: editMode ? "on" : "", "aria-pressed": String(editMode), title: S.editHelp, onclick: () => setEditMode(true) },
+      {
+        class: editMode ? "on" : "",
+        "aria-pressed": String(editMode),
+        title: S.editHelp,
+        onclick: () => setEditMode(true),
+      },
       icon("pencil", "sm"),
       S.edit,
     ),
     h(
       "button",
-      { class: editMode ? "" : "on", "aria-pressed": String(!editMode), title: S.lockedHelp, onclick: () => setEditMode(false) },
+      {
+        class: editMode ? "" : "on",
+        "aria-pressed": String(!editMode),
+        title: S.lockedHelp,
+        onclick: () => setEditMode(false),
+      },
       icon("lock", "sm"),
       S.locked,
     ),
@@ -1159,7 +1188,9 @@ function renderDiagram(force = true): void {
   const loopShown = p.steps.length > 0 || can;
   put(
     el,
-    editMode && state.runs.length ? h("div", { class: "edit-wait" }, icon("lock", "sm"), S.editWhileRun) : null,
+    editMode && state.runs.length
+      ? h("div", { class: "edit-wait" }, icon("lock", "sm"), S.editWhileRun)
+      : null,
     // left to right, wrapping into lines (the lines turning down between them: drawTurns); three groups, each
     // kept together on a line when it fits: the start and the blocks before, the loop, the blocks after
     h(
@@ -1206,7 +1237,7 @@ function store(key: string, value: string): void {
     /* storage refused: for this window only */
   }
 }
-let dock: "bottom" | "right" = stored(keyOf.dock) === "right" ? "right" : "bottom";
+let dock: "bottom" | "right" = stored(keyOf.dock) === "bottom" ? "bottom" : "right";
 const placed = () => (window.innerWidth < NARROW ? "bottom" : dock);
 /** The flow's height is set once, to its own height, unless one was chosen before (fitFlowFirst). */
 let flowSized = false;
@@ -1529,7 +1560,10 @@ function startPill(): HTMLElement {
   if (going)
     return h(
       "div",
-      { class: "pill-flow live", title: `${S.byOf(going.by, going.started)} · ${S.ago(Date.now() - going.started)}` },
+      {
+        class: "pill-flow live",
+        title: `${S.byOf(going.by, going.started)} · ${S.ago(Date.now() - going.started)}`,
+      },
       h("span", { class: "pulse", "aria-hidden": "true" }),
       h("b", {}, S.runningNow),
     );
@@ -1544,12 +1578,7 @@ function startPill(): HTMLElement {
 }
 
 function endPill(): HTMLElement {
-  return h(
-    "div",
-    { class: "pill-flow" },
-    icon("bell", "sm"),
-    h("b", {}, S.runEnds),
-  );
+  return h("div", { class: "pill-flow" }, icon("bell", "sm"), h("b", {}, S.runEnds));
 }
 
 /** The loop: the steps each item goes through, framed, with the items' count. */
@@ -1621,7 +1650,13 @@ function gap(list: List, i: number, still = false): HTMLElement {
       ? h(
           "span",
           { class: "queue", title: S.waitingTurn(n, noun(n)) },
-          h("span", { class: "pile", "aria-hidden": "true" }, h("i"), n > 1 ? h("i") : null, n > 2 ? h("i") : null),
+          h(
+            "span",
+            { class: "pile", "aria-hidden": "true" },
+            h("i"),
+            n > 1 ? h("i") : null,
+            n > 2 ? h("i") : null,
+          ),
           String(n),
         )
       : null,
@@ -1662,7 +1697,12 @@ function card(list: List, b: Block, i: number): HTMLElement {
         { class: "tools" },
         h(
           "button",
-          { class: "icon-btn", title: S.editBlock, "aria-label": S.editBlock, onclick: () => openEditor(b.id) },
+          {
+            class: "icon-btn",
+            title: S.editBlock,
+            "aria-label": S.editBlock,
+            onclick: () => openEditor(b.id),
+          },
           icon("pencil", "sm"),
         ),
         h(
@@ -1717,7 +1757,14 @@ function card(list: List, b: Block, i: number): HTMLElement {
       h(
         "div",
         { class: "body" },
-        boxHead(bb.label, bb, bb.id, st.status, null, h("div", { class: "tile" }, icon(bb.newItems ? "inbox" : "zap"))),
+        boxHead(
+          bb.label,
+          bb,
+          bb.id,
+          st.status,
+          null,
+          h("div", { class: "tile" }, icon(bb.newItems ? "inbox" : "zap")),
+        ),
         line,
         st.note ? h("div", { class: "note box-note", dir: "auto", title: st.note }, st.note) : null,
         boxError(st),
@@ -1862,7 +1909,9 @@ async function dropAt(list: List, i: number): Promise<void> {
   if (!r) return;
   if (editing?.id === d.id) editing = { list, id: d.id };
   if (from.list !== list)
-    toast(list === "steps" ? S.movedEach(from.block.label) : S.movedOnce(from.block.label, list === "before"));
+    toast(
+      list === "steps" ? S.movedEach(from.block.label) : S.movedOnce(from.block.label, list === "before"),
+    );
 }
 
 /** ＋ on a line: a new block typed in place there (its name and command; the rest in the inspector after). */
@@ -1878,7 +1927,11 @@ function draftCard(list: List): HTMLElement {
     before: ["New episodes", "node find.ts"],
     after: ["Publish", "pnpm deploy"],
   }[list];
-  const name = h("input", { class: "field", placeholder: ph[0], "aria-label": S.nameField }) as HTMLInputElement;
+  const name = h("input", {
+    class: "field",
+    placeholder: ph[0],
+    "aria-label": S.nameField,
+  }) as HTMLInputElement;
   const cmd = h("input", {
     class: "field mono",
     placeholder: ph[1],
@@ -1898,7 +1951,11 @@ function draftCard(list: List): HTMLElement {
       op: "add",
       list: d.list,
       at: d.at,
-      block: { label: name.value, run: cmd.value, ...(d.list === "before" && gives.checked ? { newItems: true } : {}) },
+      block: {
+        label: name.value,
+        run: cmd.value,
+        ...(d.list === "before" && gives.checked ? { newItems: true } : {}),
+      },
     });
     saving = false;
     if (!r) return;
@@ -2052,12 +2109,14 @@ function renderEditor(): void {
     : null;
   const set = (field: string) => (e: Event) => {
     const t = e.target as HTMLInputElement;
-    const value = t.type === "checkbox" ? t.checked : t.type === "number" ? (t.value ? Number(t.value) : null) : t.value;
+    const value =
+      t.type === "checkbox" ? t.checked : t.type === "number" ? (t.value ? Number(t.value) : null) : t.value;
     void edit({ op: "set", list, id: b.id, field, value });
   };
   const kind = list === "steps" ? "each" : "once";
   const newItems = list === "before" && (b as BeforeBlock).newItems;
-  const where = list === "steps" ? S.whereStep(i + 1, p.steps.length) : list === "before" ? S.whereBefore : S.whereAfter;
+  const where =
+    list === "steps" ? S.whereStep(i + 1, p.steps.length) : list === "before" ? S.whereBefore : S.whereAfter;
   const tile = h(
     "div",
     { class: `tile ${kind}` },
@@ -2070,10 +2129,12 @@ function renderEditor(): void {
   const busy = !p.trusted || snap!.state.runs.length > 0;
   let tryPart: (Child | Child[])[];
   const tryRun = async (body: Record<string, unknown>, item: string | null) => {
-    const r = await api<{ runId?: string; busy?: unknown }>("/api/run", { dir: p.dir, ...body }).catch((err) => {
-      fail(err);
-      return null;
-    });
+    const r = await api<{ runId?: string; busy?: unknown }>("/api/run", { dir: p.dir, ...body }).catch(
+      (err) => {
+        fail(err);
+        return null;
+      },
+    );
     if (r?.busy) toast(S.busy);
     if (r?.runId) showTry(r.runId, item, b.id);
   };
@@ -2096,7 +2157,13 @@ function renderEditor(): void {
               },
               items
                 .slice(0, 300)
-                .map((x) => h("option", { value: x.id, selected: x.id === chosen }, x.title ? `${x.title} (${x.id})` : x.id)),
+                .map((x) =>
+                  h(
+                    "option",
+                    { value: x.id, selected: x.id === chosen },
+                    x.title ? `${x.title} (${x.id})` : x.id,
+                  ),
+                ),
             ),
             h(
               "button",
@@ -2182,7 +2249,11 @@ function renderEditor(): void {
           S.oncePerRun,
         ),
       ),
-      h("div", { class: "help" }, newItems ? S.runsGivesHelp : kind === "each" ? S.runsEachHelp : S.runsOnceHelp),
+      h(
+        "div",
+        { class: "help" },
+        newItems ? S.runsGivesHelp : kind === "each" ? S.runsEachHelp : S.runsOnceHelp,
+      ),
     ),
     list === "before"
       ? h(
@@ -2226,7 +2297,12 @@ function renderEditor(): void {
         b.script
           ? [
               " ",
-              h("button", { class: "link", onclick: () => void openFile(b.id) }, icon("code", "sm"), S.openScript),
+              h(
+                "button",
+                { class: "link", onclick: () => void openFile(b.id) },
+                icon("code", "sm"),
+                S.openScript,
+              ),
             ]
           : null,
       ),
@@ -2252,11 +2328,19 @@ function renderEditor(): void {
                 S.retryField,
                 h(
                   "select",
-                  { class: "field", "data-key": "ed:retry", disabled: ro, "aria-label": S.retryField, onchange: set("retryFrom") },
+                  {
+                    class: "field",
+                    "data-key": "ed:retry",
+                    disabled: ro,
+                    "aria-label": S.retryField,
+                    onchange: set("retryFrom"),
+                  },
                   h("option", { value: "" }, S.retryThis),
                   p.steps
                     .slice(0, i)
-                    .map((s) => h("option", { value: s.id, selected: (b as StepBlock).retryFrom === s.id }, s.label)),
+                    .map((s) =>
+                      h("option", { value: s.id, selected: (b as StepBlock).retryFrom === s.id }, s.label),
+                    ),
                 ),
               )
             : null,
@@ -2282,7 +2366,15 @@ function renderEditor(): void {
         S.aboutField,
         h(
           "textarea",
-          { class: "field", rows: 4, dir: "auto", "data-key": "ed:about", disabled: ro, "aria-label": S.aboutField, onchange: set("about") },
+          {
+            class: "field",
+            rows: 4,
+            dir: "auto",
+            "data-key": "ed:about",
+            disabled: ro,
+            "aria-label": S.aboutField,
+            onchange: set("about"),
+          },
           b.about,
         ),
       ),
@@ -2315,7 +2407,12 @@ function renderEditor(): void {
       : h(
           "div",
           { class: "ed-danger" },
-          h("button", { class: "small danger", onclick: () => void removeBlock(b.id) }, icon("trash", "sm"), S.deleteBlock),
+          h(
+            "button",
+            { class: "small danger", onclick: () => void removeBlock(b.id) },
+            icon("trash", "sm"),
+            S.deleteBlock,
+          ),
         ),
   );
   if (focusKey && !el.contains(document.activeElement))
@@ -2431,7 +2528,8 @@ function renderRunbar(): void {
 }
 
 const stepName = (id: string) =>
-  [...snap!.project.before, ...snap!.project.steps, ...snap!.project.after].find((s) => s.id === id)?.label ?? id;
+  [...snap!.project.before, ...snap!.project.steps, ...snap!.project.after].find((s) => s.id === id)?.label ??
+  id;
 
 /** A run's chain of end steps and where it is in it: "Commit → Build → Publish · step 2 of 3". */
 function chainText(run: Run): string {
@@ -3020,7 +3118,10 @@ async function renderDetail(): Promise<void> {
 /** A step's label, from its id (item steps, end steps, the source). */
 function stepLabel(id: string): string {
   if (!snap) return id;
-  return [...snap.project.before, ...snap.project.steps, ...snap.project.after].find((s) => s.id === id)?.label ?? id;
+  return (
+    [...snap.project.before, ...snap.project.steps, ...snap.project.after].find((s) => s.id === id)?.label ??
+    id
+  );
 }
 
 /**
@@ -3299,7 +3400,11 @@ function renderLive(): void {
     h("span", { class: "grow" }),
     // in an item's trail: closes just the log (a step's own log view has its Close at the top)
     l.item
-      ? h("button", { class: "link", "aria-label": S.close, title: S.close, onclick: () => closeLive() }, icon("x", "sm"))
+      ? h(
+          "button",
+          { class: "link", "aria-label": S.close, title: S.close, onclick: () => closeLive() },
+          icon("x", "sm"),
+        )
       : null,
   );
   l.pre.textContent = l.lines.join("\n") + (l.cur ? `\n${l.cur}` : "") || S.noOutput;

@@ -1451,10 +1451,8 @@ function setEditMode(on: boolean, redraw = true): void {
   } catch {
     /* storage refused: for this window only */
   }
-  if (!on) {
-    draft = null;
-    if (editing) closePanel();
-  }
+  // a block's page stays open: read-only in Locked
+  if (!on) draft = null;
   if (redraw && snap) render();
 }
 
@@ -1884,15 +1882,13 @@ function card(list: List, b: Block, i: number): HTMLElement {
       document.body.classList.remove("dragging", "drag-gives");
     });
   }
-  // in Edit, a click on the box (not on one of its buttons or fields) opens its page: to be changed, or
-  // only read while a run goes
-  if (editMode) {
-    el.classList.add("opens");
-    el.addEventListener("click", (e) => {
-      if ((e.target as Element).closest("button, input, select, textarea, label, a, .menu")) return;
-      openEditor(b.id);
-    });
-  }
+  // a click on the box (not on one of its buttons or fields) opens its page: to be changed in Edit, else
+  // only read (Locked, or a run going)
+  el.classList.add("opens");
+  el.addEventListener("click", (e) => {
+    if ((e.target as Element).closest("button, input, select, textarea, label, a, .menu")) return;
+    openEditor(b.id);
+  });
   return el;
 }
 
@@ -2225,8 +2221,13 @@ function renderEditor(): void {
         ),
       ),
     ),
-    ro && snap!.state.runs.length
-      ? h("div", { class: "edit-wait" }, icon("lock", "sm"), S.editWhileRun)
+    ro
+      ? h(
+          "div",
+          { class: "edit-wait" },
+          icon("lock", "sm"),
+          snap!.state.runs.length ? S.editWhileRun : S.lockedNote,
+        )
       : null,
     sect(
       S.runsField,

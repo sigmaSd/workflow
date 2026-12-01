@@ -1618,7 +1618,7 @@ button.about .ic {
     animation: pulse 1.2s ease-in-out infinite;
   }
 }
-/* in Edit, a box opens its page on a click */
+/* a box opens its page on a click */
 .box.opens {
   cursor: pointer;
 }

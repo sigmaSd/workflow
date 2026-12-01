@@ -99,6 +99,7 @@ export const S = {
   editHelp: "Add, change, move and delete blocks: workflow.json is saved with each change",
   lockedHelp: "Only run: no change to the blocks by mistake",
   editWhileRun: "A run is going: the blocks can change once it is over.",
+  lockedNote: "Locked: switch to Edit to change this block.",
   runStartsHere: "Each run starts here",
   runStartsWhen: (when: string | null) => (when ? `Start, or ${when}` : "Start, or on a schedule"),
   runEnds: "Run ends",
@@ -165,7 +166,8 @@ export const S = {
   tryBusy: "A run is going: try it once it is over.",
   openScript: "Open its script",
   movedEach: (name: string) => `${name} now runs for each item`,
-  movedOnce: (name: string, before: boolean) => `${name} now runs once, ${before ? "before" : "after"} the items`,
+  movedOnce: (name: string, before: boolean) =>
+    `${name} now runs once, ${before ? "before" : "after"} the items`,
   thenOnce: "then, once",
   backToList: "Back to the list",
   dockBottom: "Below the flow",

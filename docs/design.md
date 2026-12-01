@@ -365,7 +365,7 @@ hash of the trusted file is kept in the app's settings.
   "2 min ago" column on a narrow content: no row wider than the content); filters (all, unfinished, failed,
   waiting, running, out of date, set aside with its count, and a box's count or the source's "new"),
   multi-select for "Run the N selected" and "Set aside".
-- **What was clicked** (an item's row, a box's Log, Live or a running chip in the run bar, a block in Edit)
+- **What was clicked** (an item's row, a box's Log, Live or a running chip in the run bar, a block)
   opens in the lower pane, in the list's place, from its top: the flow above never narrows (the user, 1 Dec
   2026: the panel on the right "squeezes the other menus"). "Back to the list" or Escape brings the list
   back. Its heading stays in sight as the pane scrolls; its fields at most 920 px wide.
@@ -405,12 +405,13 @@ mockup it came from.
 
 - **Edit / Locked** at the right of the heading (kept for the next time, per window): Locked only runs; Edit
   shows a ＋ on every line between two blocks, a handle and a pen and a bin on each box. Nothing can change
-  while a run goes (it works from the workflow.json it started with): the flow says so.
+  while a run goes (it works from the workflow.json it started with): the flow says so. A block clicked in
+  Locked, or during a run, opens its page read-only, saying why (the user, 1 Dec 2026).
 - **＋ on a line** adds a block right there, typed in place: its name and its command (and, before the loop,
   "Its output lines are new items"); Enter adds it, Escape cancels. Where it is says what it is: in the loop
   a step for each item, outside it a block run once, before or after the items. It then opens in the
   lower pane for the rest.
-- **A box clicked** (or its pen) opens in the lower pane: its name; **Runs**: For each item / Once per run
+- **A box clicked** (or its pen) opens in the lower pane (read-only in Locked or during a run; Try stays): its name; **Runs**: For each item / Once per run
   (switching moves it to the other side of the loop: the first step goes before it, any other after); a
   source's switch; its command; a step's done file and retry; under "Description, hint, pause" the rest;
   **Try**: a step on one item (only that step), a block before alone (a run of just it: what a source finds

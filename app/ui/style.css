@@ -1338,7 +1338,6 @@ button.script:hover:not(:disabled) {
   color: var(--warn, #f79009);
 }
 
-
 /* ---------------------------------------------------------------- icons (app/ui/icons.ts) */
 
 .ic {
@@ -1400,7 +1399,11 @@ button.about .ic {
   border: 1px solid var(--line);
   border-radius: 16px;
   background-color: color-mix(in srgb, var(--panel) 35%, var(--bg));
-  background-image: radial-gradient(circle, color-mix(in srgb, var(--line-strong) 55%, transparent) 1px, transparent 1.3px);
+  background-image: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--line-strong) 55%, transparent) 1px,
+    transparent 1.3px
+  );
   background-size: 20px 20px;
 }
 .divider {
@@ -1614,6 +1617,10 @@ button.about .ic {
   .pill-flow .pulse {
     animation: pulse 1.2s ease-in-out infinite;
   }
+}
+/* in Edit, a box opens its page on a click */
+.box.opens {
+  cursor: pointer;
 }
 .edit-wait {
   display: flex;

@@ -1883,7 +1883,11 @@ function card(list: List, b: Block, i: number): HTMLElement {
       el.classList.remove("ghost");
       document.body.classList.remove("dragging", "drag-gives");
     });
-    // a click on the box (not on one of its buttons or fields) opens it to be changed
+  }
+  // in Edit, a click on the box (not on one of its buttons or fields) opens its page: to be changed, or
+  // only read while a run goes
+  if (editMode) {
+    el.classList.add("opens");
     el.addEventListener("click", (e) => {
       if ((e.target as Element).closest("button, input, select, textarea, label, a, .menu")) return;
       openEditor(b.id);
@@ -2221,6 +2225,9 @@ function renderEditor(): void {
         ),
       ),
     ),
+    ro && snap!.state.runs.length
+      ? h("div", { class: "edit-wait" }, icon("lock", "sm"), S.editWhileRun)
+      : null,
     sect(
       S.runsField,
       h(

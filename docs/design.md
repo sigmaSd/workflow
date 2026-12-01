@@ -338,7 +338,7 @@ hash of the trusted file is kept in the app's settings.
     box is tinted green;
   - a box that runs once (the source, an end step) is tinted in the colour of its last result (done green,
     failed red, waiting amber); running keeps the teal glow; never run, or an end step with Auto off: plain.
-    Its last error shows on one line ("failed: stopped", the whole text as a tooltip and in its log view).
+    Its last error shows on one line ("failed: stopped", the whole text as a tooltip and on its page).
 - **A source's box** shows its last result: its note (when its command reported one) and "N new", the ids
   the sources found then (minus those set aside), a link that filters the list to them (removable like the
   others).
@@ -384,9 +384,11 @@ hash of the trusted file is kept in the app's settings.
 - **Logs open inline**, under their step in the item's trail (no drawer over the window, the user's choice): a
   scrollable block like a terminal (a carriage return rewrites the line, colour codes dropped, it stays at
   the bottom unless scrolled up), following a running step every 0.7 s and stopping when it ends, or the
-  whole log of a finished attempt. A step without items (the source, an end step) shows its log as the
-  lower pane's own view ("Build log", with its whole error). Every "Log"
-  link opens there.
+  whole log of a finished attempt. A block run once (a source, an end step) has one page, always the same:
+  its settings, Try, then **Last run** (how it went, when, its whole error, its log, moving to a new run of it
+  and following it). Its box's Log and its chip in the run bar open that page at the log (before 1 Dec
+  2026 a separate log view, which sometimes showed on the page and sometimes not: the user found it
+  confusing). Every log has **Copy** (what it shows: its last 5000 lines when it is longer, and it says so).
 - While a run goes: a bar with progress (items done / total), what is running now (Live opens that item and
   its running step's log in the lower pane), and Stop. With two runs, two parts, the items run first, each
   with its own Stop (that run only; quitting stops both). A run of the end steps alone says its chain and
@@ -415,7 +417,8 @@ mockup it came from.
   (switching moves it to the other side of the loop: the first step goes before it, any other after); a
   source's switch; its command; a step's done file and retry; under "Description, hint, pause" the rest;
   **Try**: a step on one item (only that step), a block before alone (a run of just it: what a source finds
-  is recorded, not run), an end block with its Run; its log follows right under it. Each field is saved
+  is recorded, not run), an end block with its Run; a step's try log follows right under it, a once block's run shows in its Last
+  run. Each field is saved
   when left.
 - **Dragged** by its box to another line: moved there; across the loop's edge it changes kind (its fields
   that don't apply there go: a step's done file in a block run once). A source stays before the loop.

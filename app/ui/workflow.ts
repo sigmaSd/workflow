@@ -2037,7 +2037,7 @@ async function removeBlock(id: string): Promise<void> {
 }
 
 /** Opens a block in the inspector to be changed (in Edit). */
-function openEditor(id: string): void {
+function openEditor(id: string, toLog = false): void {
   const at = findBlock(id);
   if (!at) return;
   const opening = panelOpening();
@@ -2049,7 +2049,10 @@ function openEditor(id: string): void {
   if (live && !(live.item === null && live.step === id)) closeLive(false);
   renderItems();
   renderDiagram();
-  void renderDetail().then(() => panelOpened(opening, fresh));
+  void renderDetail().then(() => {
+    panelOpened(opening, fresh);
+    if (toLog) live?.el.scrollIntoView({ block: "nearest" });
+  });
 }
 
 /** For each item, or once per run: the block moves to the other side of the loop (src/edit.ts "move"). */
@@ -2091,6 +2094,9 @@ function renderEditor(): void {
   const p = snap!.project;
   const items = snap!.state.items;
   const ro = !editable();
+  // a block run once: its page ends with its last run (and its log)
+  const st = list === "before" ? snap!.state.before[b.id] : list === "after" ? snap!.state.after[b.id] : null;
+  if (st) followBlockLog(b.id, st);
   const key = JSON.stringify([
     list,
     i,
@@ -2101,6 +2107,7 @@ function renderEditor(): void {
     items.length,
     live && [live.runId, live.item, live.step],
     tryItem,
+    st && [st.status, st.at, st.error],
   ]);
   if (key === editorKey && !el.hidden) return;
   editorKey = key;
@@ -2136,7 +2143,8 @@ function renderEditor(): void {
       },
     );
     if (r?.busy) toast(S.busy);
-    if (r?.runId) showTry(r.runId, item, b.id);
+    // a once block's log is its Last run, which moves to this run with the snapshot that has it
+    if (r?.runId && list === "steps") showTry(r.runId, item, b.id);
   };
   if (list === "steps") {
     const chosen = items.some((x) => x.id === tryItem) ? tryItem! : (openItem ?? items[0]?.id ?? null);
@@ -2198,7 +2206,6 @@ function renderEditor(): void {
     ];
 
   el.hidden = false;
-  el.classList.remove("step-view");
   putPanel(
     el,
     panelHead(
@@ -2409,7 +2416,8 @@ function renderEditor(): void {
           )
         : null,
     ),
-    sect([icon("play", "sm"), S.tryIt], ...tryPart, live && live.step === b.id ? live.el : null),
+    sect([icon("play", "sm"), S.tryIt], ...tryPart, !st && live?.step === b.id ? live.el : null),
+    st ? lastRun(b.id, st) : null,
     ro
       ? null
       : h(
@@ -2426,6 +2434,48 @@ function renderEditor(): void {
   if (focusKey && !el.contains(document.activeElement))
     el.querySelector<HTMLElement>(`[data-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   placeLive();
+}
+
+/** A block run once: how its last run went, and its log (following it while it runs). */
+function lastRun(id: string, st: StepState): HTMLElement {
+  const shown = live?.item === null && live.step === id && live.runId === st.runId;
+  return h(
+    "div",
+    { class: "ed-sect last-run" },
+    h(
+      "div",
+      { class: "ed-label" },
+      icon("terminal", "sm"),
+      S.lastRun,
+      st.runId ? pill(st.status) : null,
+      st.at ? h("span", { class: "muted" }, S.ago(Date.now() - st.at)) : null,
+    ),
+    st.error && st.status !== "done" ? h("pre", { class: "error", dir: "auto" }, st.error) : null,
+    st.runId && shown ? live!.el : h("div", { class: "help" }, S.notRunYet),
+  );
+}
+
+/**
+ * The log under a once block's page is its last run's: when a new run of it starts while the page is open
+ * (Start, Try, the timer), the log moves to that one, following it.
+ */
+function followBlockLog(id: string, st: StepState): void {
+  if (!st.runId || (live?.item === null && live.step === id && live.runId === st.runId)) return;
+  closeLive(false);
+  live = newLive(st.runId, null, id, st.status === "running", null);
+  renderLive();
+  void pull(live.token);
+}
+
+/** A once block's log (its box's Log, its chip in the run bar): its page, scrolled down to the log. */
+function openBlockLog(id: string, runId: string, follow: boolean): void {
+  if (!(live?.item === null && live.step === id && live.runId === runId)) {
+    closeLive(false);
+    live = newLive(runId, null, id, follow, null);
+    renderLive();
+    void pull(live.token);
+  }
+  openEditor(id, true);
 }
 
 /** A try's log, under Try in the block's panel (following it while it runs), without leaving the panel. */
@@ -2969,17 +3019,16 @@ function putPanel(el: HTMLElement, ...children: (Child | Child[])[]): void {
 }
 
 /**
- * The inspector's content: an item's trail, or (for a step without items: the source, the end steps) that
- * step's log alone. An item step's log opens inline, under that step.
+ * The inspector's content: a block's page (renderEditor) or an item's trail. A once block's log is on its
+ * page; an item step's log opens inline in the trail, under that step.
  */
 async function renderDetail(): Promise<void> {
   const el = $("detail");
   if (snap && editing) return renderEditor();
-  if (!snap || (!openItem && live?.item !== null)) {
+  if (!snap || !openItem) {
     el.hidden = true;
     return;
   }
-  if (!openItem) return renderStepLog();
   const item = snap.state.items.find((i) => i.id === openItem);
   // the trail is fetched again only when the item changed (or it was just opened)
   const touched = item
@@ -2996,7 +3045,6 @@ async function renderDetail(): Promise<void> {
   if (!trail || trail.id !== openItem || !snap) return;
   const busy = !p.trusted || !!itemsRun();
   el.hidden = false;
-  el.classList.remove("step-view");
   putPanel(
     el,
     panelHead(
@@ -3169,31 +3217,6 @@ function whatNow(id: string, step: Snapshot["project"]["steps"][number], st: Ste
 }
 
 /** The panel for a step that runs once (the source, an end step): its log, and its whole error. */
-function renderStepLog(): void {
-  const el = $("detail");
-  const l = live!;
-  const st = snap!.state.before[l.step] ?? snap!.state.after[l.step];
-  const sameRun = st?.runId === l.runId;
-  el.hidden = false;
-  el.classList.add("step-view"); // all log: it fills the inspector's height
-  putPanel(
-    el,
-    panelHead(
-      h("h2", {}, S.stepLog(stepLabel(l.step))),
-      h(
-        "div",
-        { class: "id" },
-        sameRun && st ? pill(st.status) : null,
-        " ",
-        sameRun && st?.at ? S.ago(Date.now() - st.at) : l.t ? new Date(l.t).toLocaleString() : "",
-      ),
-    ),
-    sameRun && st?.error && st.status !== "done" ? h("pre", { class: "error", dir: "auto" }, st.error) : null,
-    l.el,
-  );
-  placeLive();
-}
-
 function kb(bytes: number): string {
   return bytes < 1024 ? `${bytes} B` : `${Math.round(bytes / 1024)} KB`;
 }
@@ -3252,6 +3275,8 @@ type Live = {
   pre: HTMLElement;
   /** At the bottom (follows new lines), else where the reader scrolled to. */
   stick: boolean;
+  /** Its first lines were dropped (more than LIVE_LINES). */
+  cut: boolean;
   scroll: number;
 };
 let live: Live | null = null;
@@ -3273,6 +3298,7 @@ function openLog(
   reveal = false,
   t: number | null = null,
 ): void {
+  if (item === null) return openBlockLog(step, runId, follow);
   if (live && live.runId === runId && live.item === item && live.step === step && !reveal) {
     if (item) closeLive();
     return;
@@ -3322,6 +3348,7 @@ function newLive(runId: string, item: string | null, step: string, follow: boole
     pre,
     stick: true,
     scroll: 0,
+    cut: false,
   };
   pre.addEventListener("scroll", () => {
     if (!pre.isConnected) return;
@@ -3379,6 +3406,24 @@ async function pull(token: number): Promise<void> {
   l.timer = setTimeout(() => void pull(token), 700);
 }
 
+/** The log as shown (its last LIVE_LINES lines when it is longer) to the clipboard. */
+async function copyLog(l: Live): Promise<void> {
+  const text = l.lines.join("\n") + (l.cur ? `\n${l.cur}` : "");
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // no clipboard access: the old way, through a selection
+    const area = h("textarea", { style: "position:fixed;opacity:0" }) as HTMLTextAreaElement;
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    if (!ok) return toast(S.copyFailed);
+  }
+  toast(l.cut ? S.copiedLast(l.lines.length) : S.copied);
+}
+
 function feed(l: Live, text: string): void {
   for (const ch of text.replace(ESCAPES, "")) {
     if (ch === "\r") {
@@ -3393,7 +3438,10 @@ function feed(l: Live, text: string): void {
       l.cur += ch;
     }
   }
-  if (l.lines.length > LIVE_LINES) l.lines.splice(0, l.lines.length - LIVE_LINES);
+  if (l.lines.length > LIVE_LINES) {
+    l.lines.splice(0, l.lines.length - LIVE_LINES);
+    l.cut = true;
+  }
 }
 
 /** The log's heading and text, updated in place (wherever the panel put it). */
@@ -3406,6 +3454,12 @@ function renderLive(): void {
     l.follow ? pill("running") : null,
     h("span", { class: "muted" }, l.follow ? S.following : S.wholeLog),
     h("span", { class: "grow" }),
+    h(
+      "button",
+      { class: "link copy", title: S.copyLogHelp, onclick: () => void copyLog(l) },
+      icon("copy", "sm"),
+      S.copy,
+    ),
     // in an item's trail: closes just the log (a step's own log view has its Close at the top)
     l.item
       ? h(

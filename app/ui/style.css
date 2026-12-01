@@ -1263,26 +1263,24 @@ button.script:hover:not(:disabled) {
   line-height: 1.45;
   user-select: text;
 }
-.inspector .step .log pre {
-  max-height: min(50vh, 520px);
+.inspector .step .log pre,
+.last-run .log pre {
+  max-height: min(55vh, 540px);
 }
-/* a step's own log view (the source, an end step): the log fills the inspector's height */
-.inspector.step-view {
-  display: flex;
-  flex-direction: column;
+.log-head .copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
-.inspector.step-view > * {
-  flex: none;
+/* a once block's Last run: its status and when, beside the label, in plain case */
+.last-run .ed-label .pill,
+.last-run .ed-label .muted {
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
 }
-.inspector.step-view > .log {
-  flex: 1 1 auto;
-  min-height: 240px;
-  display: flex;
-  flex-direction: column;
-}
-.inspector.step-view > .log pre {
-  flex: 1 1 0;
-  max-height: none;
+.last-run pre.error {
+  margin: 0 0 8px;
 }
 
 /* ---------------------------------------------------------------- set aside */

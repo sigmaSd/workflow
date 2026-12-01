@@ -206,7 +206,6 @@ export const S = {
   found: (n: number) => (n ? `${n} new` : "nothing new"),
   foundHelp: "What it found the last time it ran: show these in the list",
   foundFilter: (label: string, n: number) => `${label}: ${n} new`,
-  stepLog: (label: string) => `${label} log`,
 
   status: {
     done: "done",
@@ -280,6 +279,13 @@ export const S = {
   live: "Live",
   following: "following live",
   wholeLog: "the whole log",
+  copy: "Copy",
+  copyLogHelp: "Copy this log",
+  copied: "Log copied",
+  copiedLast: (n: number) => `Copied its last ${n} lines (the log is longer)`,
+  copyFailed: "Couldn't copy: select the text and copy it",
+  lastRun: "Last run",
+  notRunYet: "Not run yet.",
   logOf: (t: number) => `Log of ${new Date(t).toLocaleString()}`,
   noOutput: "(nothing printed yet)",
   outputs: "Output",

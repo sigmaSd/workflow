@@ -167,6 +167,12 @@ export const S = {
   movedEach: (name: string) => `${name} now runs for each item`,
   movedOnce: (name: string, before: boolean) => `${name} now runs once, ${before ? "before" : "after"} the items`,
   thenOnce: "then, once",
+  backToList: "Back to the list",
+  dockBottom: "Below the flow",
+  dockRight: "Beside the flow, on the right",
+  dockWhere: "Where this pane goes",
+  dividerHelp: "Drag to share the room between the flow and the list · double-click: back to a good size",
+  tooNarrow: "The window is too narrow for it beside the flow: it stays below until the window is wider.",
   thenLabel: "once at the end",
   thenAbout: (items: string) =>
     `These run once per run, after the ${items}, not once for each: they act on all of them together (saving, building, publishing).\n\nThey form a chain, like the steps above: each runs if its Auto is on and the one before it ran. So one switched off stops the ones after it (they say so), and a failure does too. Run on a box starts the chain from that box.\n\nOn Auto, they follow a run only when at least one of the ${items} went through the last step, so redoing an earlier step alone doesn't rebuild or publish anything.`,

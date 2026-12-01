@@ -285,8 +285,8 @@ function fail(err: unknown): void {
 // ---------------------------------------------------------------------------------------------- start
 
 export async function startWorkflow(): Promise<void> {
-  // the content (diagram, run bar, items) and the inspector side by side, each scrolling on its own: the
-  // inspector, when open, takes its width from the content (which narrows) rather than covering it
+  // two panes, each scrolling on its own: the flow on top (left to right, the whole width), and below it
+  // (or beside it: docking) the runs going and the list, or what was clicked in the list's place
   put(
     $("app"),
     h(
@@ -294,22 +294,28 @@ export async function startWorkflow(): Promise<void> {
       { id: "content", class: "content", tabindex: -1 },
       h("section", { id: "trust", class: "card trust", hidden: true }),
       h("div", { id: "head" }),
-      // the flow of blocks on the left, the runs going and the items beside it (one under the other when the
-      // content is narrow)
       h(
         "div",
-        { class: "board" },
-        h("section", { id: "diagram", class: "diagram" }),
+        { id: "panes", class: "panes" },
+        h("div", { id: "flowpane", class: "flowpane" }, h("section", { id: "diagram", class: "diagram" })),
+        h("div", {
+          id: "divider",
+          class: "divider",
+          role: "separator",
+          "aria-label": S.dividerHelp,
+          title: S.dividerHelp,
+        }),
         h(
           "div",
-          { class: "side" },
+          { id: "lowerpane", class: "lowerpane" },
           h("section", { id: "runbar", class: "runbar", hidden: true }),
+          h("aside", { id: "detail", class: "inspector", hidden: true, tabindex: -1, "aria-label": S.inspector }),
           h("section", { id: "items", class: "items" }),
         ),
       ),
     ),
-    h("aside", { id: "detail", class: "inspector", hidden: true, tabindex: -1, "aria-label": S.inspector }),
   );
+  setupPanes();
   reasonField.addEventListener("keydown", (e) => {
     if (e.key === "Enter") void confirmAside();
     if (e.key === "Escape") {
@@ -534,6 +540,10 @@ function projectHead(): HTMLElement {
         )
       : null,
     p ? scheduleControl() : null,
+    // the settings that belong to no block: for every run
+    p && p.settings.some((s) => !s.step)
+      ? h("div", { class: "head-settings" }, p.settings.filter((s) => !s.step).map(settingControl))
+      : null,
     p ? h("span", { class: "grow" }) : null,
     p ? modeToggle() : null,
   );
@@ -1045,10 +1055,12 @@ function boxHead(
   step: string,
   status: StepStatus | null,
   kind: Child = null,
+  tile: Child = null,
 ): HTMLElement {
   return h(
     "div",
     { class: "box-head" },
+    tile,
     h("b", { class: "box-name", title: label }, label),
     kind,
     about(info.about, label, info.hint),
@@ -1142,37 +1154,238 @@ function renderDiagram(force = true): void {
   const focused = el.contains(document.activeElement)
     ? ((document.activeElement as HTMLElement).dataset.key ?? null)
     : null;
-  const free = p.settings.filter((s) => !s.step);
   const can = editable();
   // the loop is there once it has steps, or to add the first one; a workflow of once blocks alone has none
   const loopShown = p.steps.length > 0 || can;
   put(
     el,
+    editMode && state.runs.length ? h("div", { class: "edit-wait" }, icon("lock", "sm"), S.editWhileRun) : null,
+    // left to right, wrapping into lines (the lines turning down between them: drawTurns); three groups, each
+    // kept together on a line when it fits: the start and the blocks before, the loop, the blocks after
     h(
       "div",
-      { class: `flow-v${can ? " editing" : ""}` },
-      editMode && state.runs.length ? h("div", { class: "edit-wait" }, icon("lock", "sm"), S.editWhileRun) : null,
-      free.length
-        ? h(
-            "div",
-            { class: "run-settings" },
-            h("div", { class: "label" }, S.everyRun),
-            h("div", { class: "box-settings" }, free.map(settingControl)),
-          )
-        : null,
-      startPill(),
-      seq("before"),
-      loopShown ? loop() : null,
-      seq("after"),
-      endPill(),
+      { class: `flow-h${can ? " editing" : ""}` },
+      h("div", { class: "group" }, startPill(), seq("before")),
+      loopShown ? h("div", { class: "group" }, loop()) : null,
+      h("div", { class: "group" }, seq("after"), endPill()),
     ),
   );
+  drawTurns();
+  if (!flowSized) {
+    flowSized = true;
+    fitFlowFirst();
+  }
   if (draft && !draft.el.contains(document.activeElement) && draft.focus) {
     draft.focus = false;
     draft.el.querySelector<HTMLInputElement>("input")?.focus();
   } else if (focused && !el.contains(document.activeElement))
     el.querySelector<HTMLElement>(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 }
+
+// ---------------------------------------------------------------------------------------------- the panes
+
+/**
+ * The two panes (the user, 1 Dec 2026, from docs/mockups/panes.html): the flow on top, the list below it or
+ * beside it on the right (docking, kept), and a divider between them to drag (each place keeps its own size;
+ * a double-click: the flow at its own height below, the pane at 40% of the width beside). A window too
+ * narrow for the two side by side keeps the list below.
+ */
+const NARROW = 1100;
+const keyOf = { dock: "workflow.dock", flowH: "workflow.flowHeight", sideW: "workflow.sideWidth" };
+function stored(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function store(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* storage refused: for this window only */
+  }
+}
+let dock: "bottom" | "right" = stored(keyOf.dock) === "right" ? "right" : "bottom";
+const placed = () => (window.innerWidth < NARROW ? "bottom" : dock);
+/** The flow's height is set once, to its own height, unless one was chosen before (fitFlowFirst). */
+let flowSized = false;
+
+function setupPanes(): void {
+  const root = document.documentElement;
+  const h0 = Number(stored(keyOf.flowH));
+  const w0 = Number(stored(keyOf.sideW));
+  if (h0) root.style.setProperty("--flow-h", `${h0}px`);
+  if (w0) root.style.setProperty("--side-w", `${w0}px`);
+  applyDock();
+  window.addEventListener("resize", applyDock);
+  // the lines where the flow wraps are measured: drawn again whenever its width changes
+  new ResizeObserver(() => drawTurns()).observe($("flowpane"));
+  const divider = $("divider");
+  divider.addEventListener("pointerdown", (e) => {
+    divider.setPointerCapture(e.pointerId);
+    divider.classList.add("drag");
+    landFlyers();
+    const [x0, y0] = [e.clientX, e.clientY];
+    const fh = $("flowpane").offsetHeight;
+    const sw = $("lowerpane").offsetWidth;
+    const move = (ev: PointerEvent) =>
+      placed() === "right" ? setSideW(sw - (ev.clientX - x0)) : setFlowH(fh + ev.clientY - y0);
+    const up = () => {
+      divider.classList.remove("drag");
+      divider.removeEventListener("pointermove", move);
+      divider.removeEventListener("pointerup", up);
+    };
+    divider.addEventListener("pointermove", move);
+    divider.addEventListener("pointerup", up);
+  });
+  divider.addEventListener("dblclick", () =>
+    placed() === "right" ? setSideW($("panes").clientWidth * 0.4) : setFlowH(flowHeight()),
+  );
+}
+
+/** The flow's own height (what it takes without scrolling). */
+const flowHeight = () => ($("diagram").offsetHeight || 200) + 2;
+
+function setFlowH(px: number, keep = true): void {
+  const max = $("panes").clientHeight - 140;
+  const v = Math.round(Math.max(110, Math.min(max, px)));
+  document.documentElement.style.setProperty("--flow-h", `${v}px`);
+  if (keep) store(keyOf.flowH, String(v));
+}
+
+function setSideW(px: number): void {
+  const max = $("panes").clientWidth - 340;
+  const v = Math.round(Math.max(340, Math.min(max, px)));
+  document.documentElement.style.setProperty("--side-w", `${v}px`);
+  store(keyOf.sideW, String(v));
+}
+
+/** The first time a flow is drawn: at its own height (at most two thirds), unless a height was chosen. */
+function fitFlowFirst(): void {
+  if (stored(keyOf.flowH)) return;
+  setFlowH(Math.min(flowHeight(), $("panes").clientHeight * 0.66), false);
+}
+
+function applyDock(): void {
+  $("panes").classList.toggle("right", placed() === "right");
+}
+
+function setDock(d: "bottom" | "right"): void {
+  dock = d;
+  store(keyOf.dock, d);
+  if (d === "right" && window.innerWidth < NARROW) toast(S.tooNarrow);
+  landFlyers();
+  applyDock();
+  if (!snap) return;
+  renderItems();
+  editorKey = "";
+  openItemTouched = "";
+  void renderDetail();
+}
+
+/** Below the flow, or beside it: two small buttons at the top right of the lower pane. */
+function dockControl(): HTMLElement {
+  const at = placed();
+  return h(
+    "div",
+    { class: "seg dock", role: "group", "aria-label": S.dockWhere },
+    h(
+      "button",
+      {
+        class: at === "bottom" ? "on" : "",
+        title: S.dockBottom,
+        "aria-label": S.dockBottom,
+        "aria-pressed": String(at === "bottom"),
+        onclick: () => setDock("bottom"),
+      },
+      icon("dockBottom", "sm"),
+    ),
+    h(
+      "button",
+      {
+        class: at === "right" ? "on" : "",
+        title: S.dockRight,
+        "aria-label": S.dockRight,
+        "aria-pressed": String(at === "right"),
+        onclick: () => setDock("right"),
+      },
+      icon("dockRight", "sm"),
+    ),
+  );
+}
+
+/**
+ * Where the flow wraps to another line, the arrow there would point off the edge: instead a line turns down
+ * from the block before, along the gap under its line, into the top of the next line's block (between the
+ * loop and a block outside it: from or to the loop's frame; the arrows at the loop's two ends stay arrows).
+ * Measured from where the boxes are: drawn again with the flow, and whenever its width changes.
+ */
+function drawTurns(): void {
+  const flow = document.querySelector<HTMLElement>(".flow-h");
+  if (!flow) return;
+  flow.querySelector(":scope > .turns")?.remove();
+  const nodes = [...flow.querySelectorAll<HTMLElement>(".pill-flow, .loop, .box, .loop-empty, .gap")];
+  const isGap = (n: Element) => n.classList.contains("gap");
+  const things = nodes.filter((n) => !isGap(n));
+  const base = flow.getBoundingClientRect();
+  const paths: Record<string, string> = {};
+  nodes.forEach((a, k) => {
+    if (!isGap(a)) return;
+    a.classList.remove("turn");
+    let prev = nodes
+      .slice(0, k)
+      .reverse()
+      .find((n) => !isGap(n) && !n.contains(a));
+    const next = nodes.slice(k + 1).find((n) => !isGap(n));
+    if (!prev || !next || prev.contains(next)) return;
+    const inLoop = a.closest(".loop");
+    if (inLoop && (!inLoop.contains(prev) || !inLoop.contains(next))) return;
+    if (prev.closest(".loop") && !next.closest(".loop")) prev = prev.closest<HTMLElement>(".loop")!;
+    const p = prev.getBoundingClientRect();
+    const q = next.getBoundingClientRect();
+    if (!p.width || q.top < p.bottom - 4) return; // the same line: the arrow itself shows the way
+    a.classList.add("turn");
+    // the gap under the line it leaves: below everything beside the block before
+    const lineBottom = Math.max(
+      p.bottom,
+      ...things
+        .filter((t) => t !== prev && !t.contains(prev!) && !prev!.contains(t))
+        .map((t) => t.getBoundingClientRect())
+        .filter((t) => t.top < p.bottom && t.bottom > p.top && t.bottom <= q.top)
+        .map((t) => t.bottom),
+    );
+    const x1 = (prev.classList.contains("loop") ? p.right - 40 : p.left + p.width / 2) - base.left;
+    const x2 = (next.classList.contains("loop") ? q.left + 40 : q.left + q.width / 2) - base.left;
+    const y1 = p.bottom - base.top + 1;
+    const y2 = q.top - base.top - 2;
+    const mid = (lineBottom + q.top) / 2 - base.top;
+    const r = Math.max(0, Math.min(10, Math.abs(x1 - x2) / 2, (y2 - mid) / 1.5, (mid - y1) / 1.5));
+    const dir = x2 < x1 ? -1 : 1;
+    const d =
+      `M${x1},${y1} V${mid - r} Q${x1},${mid} ${x1 + dir * r},${mid} H${x2 - dir * r} ` +
+      `Q${x2},${mid} ${x2},${mid + r} V${y2} M${x2 - 5},${y2 - 6} L${x2},${y2} L${x2 + 5},${y2 - 6}`;
+    const kind = a.classList.contains("path")
+      ? "path"
+      : a.classList.contains("cut")
+        ? "cut"
+        : a.classList.contains("inloop")
+          ? "inloop"
+          : "plain";
+    paths[kind] = `${paths[kind] ?? ""}${d} `;
+  });
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "turns");
+  svg.setAttribute("aria-hidden", "true");
+  for (const [cls, d] of Object.entries(paths)) {
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("class", cls);
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  flow.prepend(svg);
+}
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 // ---------------------------------------------------------------------------------------------- the flow
 
@@ -1316,20 +1529,17 @@ function startPill(): HTMLElement {
   if (going)
     return h(
       "div",
-      { class: "pill-flow live" },
+      { class: "pill-flow live", title: `${S.byOf(going.by, going.started)} · ${S.ago(Date.now() - going.started)}` },
       h("span", { class: "pulse", "aria-hidden": "true" }),
       h("b", {}, S.runningNow),
-      h("span", { class: "dotsep", "aria-hidden": "true" }),
-      `${S.byOf(going.by, going.started)} · ${S.ago(Date.now() - going.started)}`,
     );
   const when = sc.available && sc.on ? S.scheduleOn(daysText(sc.days), sc.time, null) : null;
   return h(
     "div",
-    { class: "pill-flow" },
+    { class: "pill-flow", title: S.runStartsWhen(when && when[0].toLowerCase() + when.slice(1)) },
     icon("play", "sm"),
-    h("b", {}, S.runStartsHere),
-    h("span", { class: "dotsep", "aria-hidden": "true" }),
-    S.runStartsWhen(when && when[0].toLowerCase() + when.slice(1)),
+    h("b", {}, S.start),
+    when ? [h("span", { class: "dotsep", "aria-hidden": "true" }), sc.time] : null,
   );
 }
 
@@ -1339,7 +1549,6 @@ function endPill(): HTMLElement {
     { class: "pill-flow" },
     icon("bell", "sm"),
     h("b", {}, S.runEnds),
-    snap!.schedule.on ? [h("span", { class: "dotsep", "aria-hidden": "true" }), S.runEndsSub] : null,
   );
 }
 
@@ -1353,15 +1562,11 @@ function loop(): HTMLElement {
       "div",
       { class: "loop-head" },
       h("span", { class: "badge" }, icon("repeat")),
-      h(
-        "div",
-        { class: "grow" },
-        h("b", {}, S.forEach(noun(1))),
-        h("div", { class: "muted small-text" }, S.loopSub(n, noun(n))),
-      ),
+      h("b", {}, S.forEach(noun(1))),
+      h("span", { class: "muted" }, `· ${S.loopSub(n, noun(n))}`),
       about(S.loopAbout(noun(2)), S.forEach(noun(1))),
     ),
-    seq("steps"),
+    h("div", { class: "loop-row" }, seq("steps")),
   );
 }
 
@@ -1370,7 +1575,6 @@ function seq(list: List): HTMLElement[] {
   const blocks = blocksOf(list);
   if (list === "steps" && !blocks.length && draft?.list !== "steps")
     return [
-      gap("steps", 0, true),
       editable()
         ? h(
             "button",
@@ -1379,11 +1583,14 @@ function seq(list: List): HTMLElement[] {
             h("span", {}, S.addFirstStepSub),
           )
         : h("div", { class: "loop-empty" }, h("span", {}, S.noSteps)),
-      gap("steps", 0, true),
     ];
   const out: HTMLElement[] = [];
   for (let i = 0; i <= blocks.length; i++) {
-    out.push(gap(list, i));
+    // in the loop, the arrows at its two ends are for adding a step first or last (Edit), and for the pile
+    // of items waiting for the first step
+    const end = list === "steps" && (i === 0 || i === blocks.length);
+    const waiting = i === 0 && (itemsRun()?.queued[blocks[0]?.id] ?? 0) > 0;
+    if (!end || editable() || waiting) out.push(gap(list, i));
     if (draft?.list === list && draft.at === i) out.push(draft.el, gap(list, i, true));
     if (i < blocks.length) out.push(card(list, blocks[i], i));
   }
@@ -1427,7 +1634,6 @@ function gap(list: List, i: number, still = false): HTMLElement {
       { class: "plus", title: help, "aria-label": help, onclick: () => startAdd(list, i) },
       icon("plus"),
     ),
-    h("span", { class: "plus-label", "aria-hidden": "true" }, list === "steps" ? S.addStep : S.addOnce),
   );
   g.addEventListener("dragover", (e) => {
     if (!dragging || (dragging.newItems && list !== "before")) return;
@@ -1448,10 +1654,6 @@ function card(list: List, b: Block, i: number): HTMLElement {
   const { project: p, state, settings } = snap!;
   const can = editable();
   const chosen = editing?.id === b.id ? " selected" : "";
-  const kind =
-    list === "steps"
-      ? h("span", { class: "kind" }, icon("repeat", "sm"), S.kindEach)
-      : h("span", { class: "kind" }, icon("once", "sm"), S.kindOnce);
   // its hint when it has one, else what it runs
   const line = b.hint ? boxHint(b.hint) : h("code", { class: "cmd", title: b.run, dir: "ltr" }, b.run);
   const tools = can
@@ -1487,11 +1689,10 @@ function card(list: List, b: Block, i: number): HTMLElement {
       "div",
       boxAttrs(`box b-each${chosen}`, { step: s.id }, s.id, tint),
       grip,
-      h("div", { class: "tile" }, String(i + 1)),
       h(
         "div",
         { class: "body" },
-        boxHead(s.label, s, s.id, null, kind),
+        boxHead(s.label, s, s.id, null, null, h("div", { class: "tile" }, String(i + 1))),
         line,
         mixBar(s.id),
         chips(s.id),
@@ -1513,11 +1714,10 @@ function card(list: List, b: Block, i: number): HTMLElement {
       "div",
       boxAttrs(`box b-once before${chosen}`, { before: bb.id }, bb.id, st.status),
       grip,
-      h("div", { class: "tile" }, icon(bb.newItems ? "inbox" : "zap", "lg")),
       h(
         "div",
         { class: "body" },
-        boxHead(bb.label, bb, bb.id, st.status, kind),
+        boxHead(bb.label, bb, bb.id, st.status, null, h("div", { class: "tile" }, icon(bb.newItems ? "inbox" : "zap"))),
         line,
         st.note ? h("div", { class: "note box-note", dir: "auto", title: st.note }, st.note) : null,
         boxError(st),
@@ -1572,11 +1772,10 @@ function card(list: List, b: Block, i: number): HTMLElement {
         (on || doing) && !blockedBy ? st.status : null,
       ),
       grip,
-      h("div", { class: "tile" }, icon("flag", "lg")),
       h(
         "div",
         { class: "body" },
-        boxHead(a.label, a, a.id, st.status, kind),
+        boxHead(a.label, a, a.id, st.status, null, h("div", { class: "tile" }, icon("flag"))),
         line,
         blockedBy ? h("div", { class: "hint blocked-why" }, S.wontRun(blockedBy)) : null,
         st.note ? h("div", { class: "note box-note", dir: "auto", title: st.note }, st.note) : null,
@@ -2412,6 +2611,7 @@ function renderItems(): void {
         : null,
     ),
     field,
+    dockControl(),
   );
   const rows = list.slice(0, 500).map((i) =>
     h(
@@ -2615,7 +2815,7 @@ function panelOpening(): boolean {
 function panelOpened(opening: boolean, fresh: boolean): void {
   const panel = $("detail");
   if (panel.hidden) return;
-  if (fresh) panel.scrollTop = 0;
+  if (fresh) $("lowerpane").scrollTop = 0;
   if (opening) panel.focus({ preventScroll: true });
 }
 
@@ -2649,9 +2849,9 @@ function panelHead(...title: Child[]): HTMLElement {
   return h(
     "div",
     { class: "detail-head" },
-    h("button", { class: "link back", onclick: closePanel }, S.back),
+    h("button", { class: "link back", onclick: closePanel }, icon("back", "sm"), S.backToList),
     h("div", { class: "grow" }, title),
-    h("button", { class: "link close", onclick: closePanel }, S.close),
+    dockControl(),
   );
 }
 

@@ -11,7 +11,11 @@ boxes (model, how many at once…). Everything is in [docs/design.md](docs/desig
 
 ## Building a workflow in the window
 
-Switch to **Edit** (top right, beside Locked). A **＋** on the line between two blocks adds one there: type
+The window has two panes: the flow on top, left to right, and the list below it (or beside it: the two small
+buttons at the list's top right; drag the bar between them to share the room). What you click opens in the
+list's place, with "Back to the list".
+
+Switch to **Edit** (top right, beside Locked). A **＋** on the arrow between two blocks adds one there: type
 its name and command, Enter. Inside the "For each item" loop it is a step for each item; outside it, a block
 run once, before or after the items. Click a block to change the rest (its done file, retry, whether it runs
 for each item or once, Try it on one item); drag it to another line to move it; its bin deletes it, with

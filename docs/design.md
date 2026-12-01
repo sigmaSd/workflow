@@ -309,15 +309,25 @@ hash of the trusted file is kept in the app's settings.
   (23:30 at first), the days (every day at first, a box per day), how the last scheduled run went (the
   words of its notification), and Turn on, or Save and Turn off. An untrusted project can't be turned on:
   it says to trust its workflow.json first.
-- **The flow** (the user, 1 Dec 2026, from docs/mockups/blocks-editor.html; it replaced lanes of boxes left
-  to right): the blocks one under the other on a dotted canvas, in the order a run takes them: "Each run
-  starts here" (Start, or the schedule; the run going when there is one), the blocks before the items, the
-  **loop** (a teal dashed frame, "For each episode", with how many), its steps numbered, the blocks after,
-  "Run ends". Per-item blocks are teal, once blocks purple (the tile at their left: the step's number, or
-  what a once block does), each with a small "each item" / "once" tag. Between two blocks a line with an
-  arrow, and beside it the pile of items waiting their turn for the next step. The flow is a column of
-  360–480 px at the left of the content, the run bar and the items beside it; on a narrow content (under
-  860 px) one under the other. Settings with no block are in a "For every run" card above the flow.
+- **Two panes** (the user, 1 Dec 2026, from docs/mockups/panes.html, after trying the flow as a column:
+  "I could see everything with one glance" left to right, and the column scrolled away with the list):
+  the **flow** on top, the whole width, scrolling on its own; under it (or beside it) the **lower pane**: the
+  run bar and the items list, or what was clicked in the list's place, with "Back to the list". Between
+  them a **divider** to drag (the flow's height, or the lower pane's width beside it; each kept; a
+  double-click: the flow at its own height, or the pane back to 40%). The first time, the flow takes its
+  own height (at most two thirds).
+- **Docking**: two small buttons at the top right of the lower pane put it below the flow or beside it, on
+  the right (kept). Under 1100 px wide it stays below whatever was chosen.
+- **The flow**: the blocks left to right on a dotted canvas, in the order a run takes them: Start (with the
+  schedule's time when there is one; "Running" while a run goes), the blocks before the items, the **loop**
+  (a teal dashed frame, "For each episode · N, one behind the other"), its steps numbered, the blocks
+  after, "Run ends". Per-item blocks teal, once blocks purple (the tile in their heading: the step's
+  number, or what a once block does). Between two blocks an arrow, the pile of items waiting their turn for
+  the next step under it. Three groups wrap as wholes when they fit (the start and the blocks before, the
+  loop, the blocks after), the loop's steps among themselves when it is wider than the pane; **where it
+  wraps, the line turns down** from the block at the end of one line into the next line's first block
+  (from or to the loop's frame between the loop and a block outside it; drawTurns, measured again
+  whenever the flow's width changes). Settings with no block are in the heading, beside the schedule.
 - **A box**: its name and kind, its ⓘ (the hint in full first, then the explanation), its script button
   ("Open the script", when the block runs a file of the project), its hint or else its command; a step's
   bar of where its items stand and its counts (a click filters the list), its settings right on it (the user
@@ -355,26 +365,18 @@ hash of the trusted file is kept in the app's settings.
   "2 min ago" column on a narrow content: no row wider than the content); filters (all, unfinished, failed,
   waiting, running, out of date, set aside with its count, and a box's count or the source's "new"),
   multi-select for "Run the N selected" and "Set aside".
-- **The inspector**: a panel on the right, the full height of the window below the title bar, that
-  **pushes the content left** (the diagram, run bar and list narrow; nothing is covered). It opens at its
-  top with whatever was clicked (an item's row, a box's Log, Live or a running chip in the run bar), stays
-  open and shows whatever was clicked last; Close or Escape gives the content its whole width back (the
-  items list is then full width under the diagram). 40% of the window, between 420 and 640 px; below
-  1000 px it takes the whole width while open, with "← Back". It scrolls on its own (scrollbar hidden, like
-  the content's), its heading staying in sight. Before, the panel sat beside the list, under the diagram:
-  a click on a box near the top opened something far below, often out of view (the user, 29 Nov 2026).
-  - Focus: it moves into the inspector when it opens (not when it only changes what it shows, so Tab and
+- **What was clicked** (an item's row, a box's Log, Live or a running chip in the run bar, a block in Edit)
+  opens in the lower pane, in the list's place, from its top: the flow above never narrows (the user, 1 Dec
+  2026: the panel on the right "squeezes the other menus"). "Back to the list" or Escape brings the list
+  back. Its heading stays in sight as the pane scrolls; its fields at most 920 px wide.
+  - Focus: it moves into what opened when it opens (not when it only changes what it shows, so Tab and
     Enter can go row to row), and back to what opened it when it closes (found again by a `data-key`: the
     list and the boxes are redrawn meanwhile). Rows are reachable with Tab and open with Enter or Space;
     the list keeps the focus on the same row across its live redraws.
-  - Motion: the dots fly over the whole window from the boxes' measured places, down the line from a box
-    to the next. A dot flies only between
-    boxes in sight in the content (not scrolled away, not hidden behind a full-width inspector), and dots in
-    flight go when the inspector opens or closes (their boxes moved).
-  - The content's sections are at most 1400 px wide, centred: by their own width, not the content's
-    padding (a percentage there is of the window's width, and squeezed the diagram with the inspector
-    open on a wide window).
-- **An item in the inspector**: the trail, step by step: status, when, how long, its outputs shown
+  - Motion: the dots fly over the whole window from the boxes' measured places, along the arrow to the
+    next box, or down the turning line to the next line. A dot flies only between boxes in sight (not
+    scrolled away), and dots in flight go when the panes change size (their boxes moved).
+- **An item, opened**: the trail, step by step: status, when, how long, its outputs shown
   inline (JSON pretty-printed, text as is), buttons Run from here / Only this step. Where the item stopped
   (failed or waiting), a "What now?" row: Run from here (or "Run again from <step>" when the step says
   `retryFrom`), Set aside (an optional reason, asked inline), and its log. A set-aside item shows its reason,
@@ -383,10 +385,10 @@ hash of the trusted file is kept in the app's settings.
   scrollable block like a terminal (a carriage return rewrites the line, colour codes dropped, it stays at
   the bottom unless scrolled up), following a running step every 0.7 s and stopping when it ends, or the
   whole log of a finished attempt. A step without items (the source, an end step) shows its log as the
-  inspector's own view ("Build log", with its whole error and Close; the log fills its height). Every "Log"
+  lower pane's own view ("Build log", with its whole error). Every "Log"
   link opens there.
 - While a run goes: a bar with progress (items done / total), what is running now (Live opens that item and
-  its running step's log in the inspector), and Stop. With two runs, two parts, the items run first, each
+  its running step's log in the lower pane), and Stop. With two runs, two parts, the items run first, each
   with its own Stop (that run only; quitting stops both). A run of the end steps alone says its chain and
   where it is ("Commit → Build → Publish · step 2 of 3", with the running step's own progress on its row);
   an items run at its end steps says the same after its items' progress, or "Waiting for Build to finish
@@ -407,8 +409,8 @@ mockup it came from.
 - **＋ on a line** adds a block right there, typed in place: its name and its command (and, before the loop,
   "Its output lines are new items"); Enter adds it, Escape cancels. Where it is says what it is: in the loop
   a step for each item, outside it a block run once, before or after the items. It then opens in the
-  inspector for the rest.
-- **A box clicked** (or its pen) opens in the inspector: its name; **Runs**: For each item / Once per run
+  lower pane for the rest.
+- **A box clicked** (or its pen) opens in the lower pane: its name; **Runs**: For each item / Once per run
   (switching moves it to the other side of the loop: the first step goes before it, any other after); a
   source's switch; its command; a step's done file and retry; under "Description, hint, pause" the rest;
   **Try**: a step on one item (only that step), a block before alone (a run of just it: what a source finds

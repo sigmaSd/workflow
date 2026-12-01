@@ -897,6 +897,9 @@ button.about:hover {
 /* the run bar: each running step with its latest output line and, when it counts, how far */
 .now {
   flex-direction: column;
+  /* one line per row: a column that wraps sizes each row to its content, and a long output line then
+     pushes the row past the bar instead of ending in "…" */
+  flex-wrap: nowrap;
   align-items: stretch;
 }
 .now-row {

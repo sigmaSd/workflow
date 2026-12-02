@@ -1030,8 +1030,8 @@ test.runIf(process.platform === "win32")(
       name: "win",
       items: ["out/{id}.txt"],
       steps: [
-        // cmd.exe's own syntax (if not exist, &&), then node for the rest
-        { id: "a", run: `if not exist out mkdir out && node -e "${step}" {id}`, done: "out/{id}.txt" },
+        // cmd.exe's own syntax (2>nul, & runs the next whatever the first did), then node for the rest
+        { id: "a", run: `mkdir out 2>nul & node -e "${step}" {id}`, done: "out/{id}.txt" },
       ],
     });
     const config = loadConfig(dir);

@@ -2,12 +2,13 @@
 // week, even with the window closed. A systemd user timer does it, so it also runs at the next start-up when
 // the computer was off at that time (Persistent=true). Per project, in ~/.config/systemd/user:
 //   workflow-<slug>.service   oneshot: <node> <checkout>/app/cli.ts run <project> --notify --by timer
+//                             (a package: /bin/sh <data>/cli/run.sh run …, src/cli-launcher.ts)
 //   workflow-<slug>.timer     OnCalendar= from the days and the time
 // The unit files are the truth: the schedule is read back from them, nothing else is stored. The window asks
 // for changes through the server (src/routes.ts), never itself; systemctl and the units' folder are passed in,
 // so the tests use a temp folder and a fake systemctl, and never touch the user's systemd.
 //
-// It replaces the timers projects installed for themselves (islamqa's scripts/install-timer.sh): the same idea
+// It replaces the timers projects installed for themselves (an install-timer script): the same idea
 // (the PATH captured, Persistent=true, a notification at the end), in one place for every project.
 
 import { execFile } from "node:child_process";
@@ -26,6 +27,7 @@ import {
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { APP_DIR } from "./paths.ts";
+import { cliLauncher } from "./shell.ts";
 
 /** Days of the week as systemd writes them, Monday first (as the window lists them). */
 export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
@@ -34,7 +36,7 @@ export type Day = (typeof DAYS)[number];
 /** When Start runs on its own: "HH:MM", on these days. */
 export type When = { time: string; days: Day[] };
 
-/** What the window offers first: every evening at 23:30, as islamqa's old timer did. */
+/** What the window offers first: every evening at 23:30, the time projects' own timers used. */
 export const DEFAULT_WHEN: When = { time: "23:30", days: [...DAYS] };
 
 /** Why scheduling isn't available here: not Linux, no systemd user manager, no node, no CLI to run. */
@@ -61,9 +63,12 @@ export type SchedulerOptions = {
   /** `systemctl --user <args>` (default: the real one). */
   systemctl?: (args: string[]) => Promise<Result>;
   platform?: NodeJS.Platform;
-  /** The node that runs the CLI, as an absolute path (default: the first `node` on PATH, at save time). */
+  /**
+   * The program that runs the CLI, as an absolute path (default: a package's launcher's /bin/sh, else the first
+   * `node` on PATH, at save time).
+   */
   node?: () => string | null;
-  /** The CLI the timer runs (default: this checkout's app/cli.ts; a packaged app will point at its own). */
+  /** The CLI the timer runs (default: a package's launcher, src/cli-launcher.ts; else app/cli.ts). */
   cli?: string;
   /** The PATH the timer's run gets (default: the one Workflow runs with, which its own runs use too). */
   path?: string;
@@ -88,7 +93,7 @@ export class Scheduler {
   #systemctl: (args: string[]) => Promise<Result>;
   #platform: NodeJS.Platform;
   #node: () => string | null;
-  #cli: string;
+  #cliOpt: string | undefined;
   #path: string;
   #dataDir: string | null;
   /** Whether the user's systemd answers, asked once. */
@@ -104,9 +109,14 @@ export class Scheduler {
     this.#systemctl = opts.systemctl ?? ((args) => run("systemctl", ["--user", ...args]));
     this.#platform = opts.platform ?? process.platform;
     this.#path = opts.path ?? process.env.PATH ?? "/usr/bin:/bin";
-    this.#node = opts.node ?? (() => findOnPath("node", this.#path));
-    this.#cli = opts.cli ?? join(APP_DIR, "app", "cli.ts");
+    this.#node = opts.node ?? (() => cliLauncher()?.program ?? findOnPath("node", this.#path));
+    this.#cliOpt = opts.cli;
     this.#dataDir = opts.dataDir === undefined ? (process.env.WORKFLOW_DATA ?? null) : opts.dataDir;
+  }
+
+  /** The CLI the units run: asked each time, since the shell says which once it has started. */
+  get #cli(): string {
+    return this.#cliOpt ?? cliLauncher()?.script ?? join(APP_DIR, "app", "cli.ts");
   }
 
   /** Null when a schedule can be set here, else why not. */

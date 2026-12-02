@@ -4,13 +4,16 @@
 import "./_env.ts";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "vite-plus/test";
 import { createRoutes } from "../src/routes.ts";
 
-const root = new URL(
-  `../node_modules/.cache/workflow-tests/routes-${process.env.VITEST_POOL_ID ?? 0}/`,
-  import.meta.url,
-).pathname;
+const root = fileURLToPath(
+  new URL(
+    `../node_modules/.cache/workflow-tests/routes-${process.env.VITEST_POOL_ID ?? 0}/`,
+    import.meta.url,
+  ),
+);
 let n = 0;
 
 function setup() {

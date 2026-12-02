@@ -4,6 +4,7 @@
 import "./_env.ts";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "vite-plus/test";
 import { loadConfig } from "../src/config.ts";
 import { applyEdit, EditError, newWorkflow } from "../src/edit.ts";
@@ -11,10 +12,9 @@ import { readRuns } from "../src/runlog.ts";
 import { startRun } from "../src/runner.ts";
 import { computeState } from "../src/state.ts";
 
-const root = new URL(
-  `../node_modules/.cache/workflow-tests/edit-${process.env.VITEST_POOL_ID ?? 0}/`,
-  import.meta.url,
-).pathname;
+const root = fileURLToPath(
+  new URL(`../node_modules/.cache/workflow-tests/edit-${process.env.VITEST_POOL_ID ?? 0}/`, import.meta.url),
+);
 let n = 0;
 
 function folder(text: string): string {
@@ -42,7 +42,12 @@ test("edit: a new workflow gets its blocks one by one, with ids from their names
     newWorkflow("podcast"),
     { op: "add", list: "steps", at: 0, block: { label: "Transcribe", run: "whisper {id}.mp3" } },
     { op: "add", list: "steps", at: 0, block: { label: "Download", run: "yt-dlp {id}", done: "a/{id}.mp3" } },
-    { op: "add", list: "before", at: 0, block: { label: "New episodes", run: "node find.ts", newItems: true } },
+    {
+      op: "add",
+      list: "before",
+      at: 0,
+      block: { label: "New episodes", run: "node find.ts", newItems: true },
+    },
     { op: "add", list: "after", at: 0, block: { label: "Build site", run: "pnpm build" } },
     { op: "add", list: "steps", at: 9, block: { label: "Transcribe", run: "check {id}" } },
   );
@@ -121,7 +126,7 @@ test("edit: moving a block to the other side keeps only what applies there, and 
 
 test("edit: removing gives the block back (for undo), and the old source moves into the blocks before", () => {
   const old = `{
-  // the islamqa way of writing it
+  // the older way of writing it
   "name": "old",
   "items": ["data/{id}.json"],
   "find": { "label": "New lives", "run": "node find.ts" }, // its source
@@ -140,7 +145,7 @@ test("edit: removing gives the block back (for undo), and the old source moves i
     at: 1,
     block: { label: "Update yt-dlp", run: "uv tool upgrade yt-dlp" },
   });
-  expect(text).toContain("// the islamqa way of writing it");
+  expect(text).toContain("// the older way of writing it");
   expect(text).not.toContain('"find":');
   const c = loadConfig(folder(text));
   expect(c.before.map((b) => [b.id, b.label, b.newItems])).toEqual([
@@ -202,7 +207,10 @@ test("runner: the blocks before run in order, a failure skips the rest, and the 
     "deploy:skipped",
   ]);
   // no step per item, nothing failed: Start is the blocks before, then the ones at the end
-  writeFileSync(join(dir2, "workflow.json"), JSON.stringify({ name: "c", after: [{ id: "deploy", run: "touch deployed" }] }));
+  writeFileSync(
+    join(dir2, "workflow.json"),
+    JSON.stringify({ name: "c", after: [{ id: "deploy", run: "touch deployed" }] }),
+  );
   await run(startRun(loadConfig(dir2), { items: "start", by: "terminal" }));
   expect(existsSync(join(dir2, "deployed"))).toBe(true);
 });

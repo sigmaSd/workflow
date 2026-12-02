@@ -169,7 +169,8 @@ export function describe(config: Config, s: RunSummary): Told {
   if (s.crashed) body.push(T.crashed(lastLine(s.crashed)));
   if (s.beforeError) body.push(T.beforeFailed(label(s.beforeError.step), lastLine(s.beforeError.error)));
   if (s.findError) body.push(T.findFailed(many, lastLine(s.findError)));
-  else if (s.found) body.push(s.found.length ? T.found(s.found.length, s.found.length === 1 ? one : many) : T.foundNone);
+  else if (s.found)
+    body.push(s.found.length ? T.found(s.found.length, s.found.length === 1 ? one : many) : T.foundNone);
   if (s.done.length) body.push(T.doneList(listed(s.done)));
   body.push(...capped(s.failed, (f) => T.failedAt(f.item, label(f.step), f.error && lastLine(f.error))));
   body.push(...capped(s.waiting, (w) => T.waitingAt(w.item, label(w.step), w.reason && lastLine(w.reason))));
@@ -180,7 +181,9 @@ export function describe(config: Config, s: RunSummary): Told {
     body.push(
       T.endSome(
         s.end
-          .map((e) => T.endPart(label(e.step), e.status, e.status === "done" ? null : lastLine(e.error ?? "")))
+          .map((e) =>
+            T.endPart(label(e.step), e.status, e.status === "done" ? null : lastLine(e.error ?? "")),
+          )
           .join(", "),
       ),
     );
@@ -224,7 +227,8 @@ export async function notify(
   const r = await send("notify-send", [
     "--app-name=Workflow",
     `--urgency=${told.urgency}`,
-    `--icon=${join(APP_DIR, "app", "icon.png")}`,
+    // a package's launcher gives a copy (src/cli-launcher.ts): notify-send can't read inside app.asar
+    `--icon=${process.env.WORKFLOW_ICON || join(APP_DIR, "app", "icon.png")}`,
     told.title,
     // GNOME reads a little markup in the body: an id or an error with < or & must show as written
     told.body.join("\n").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"),

@@ -4,7 +4,7 @@
 //   import { gone, item, note, output, progress, waiting, WAIT } from "./workflow.ts";
 //   progress(16, 1647, "embedding");
 //   note("26 Q&As");
-//   output("Saved Q&As", `data/episodes/${item}.json`);
+//   output("Saved notes", `data/episodes/${item}.json`);
 //   waiting("YouTube is limiting requests", { retryAfterSeconds: 3 * 3600 }); process.exit(WAIT);
 //   gone("the live was deleted"); process.exit(0);
 //

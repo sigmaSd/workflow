@@ -4,16 +4,19 @@
 import "./_env.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "vite-plus/test";
 import { ConfigError, listIds, loadConfig } from "../src/config.ts";
 import { readRuns, writeSettings } from "../src/runlog.ts";
 import { startRun, type RunHandle } from "../src/runner.ts";
 import { computeState } from "../src/state.ts";
 
-const root = new URL(
-  `../node_modules/.cache/workflow-tests/projects-${process.env.VITEST_POOL_ID ?? 0}/`,
-  import.meta.url,
-).pathname;
+const root = fileURLToPath(
+  new URL(
+    `../node_modules/.cache/workflow-tests/projects-${process.env.VITEST_POOL_ID ?? 0}/`,
+    import.meta.url,
+  ),
+);
 let n = 0;
 
 /** A fresh project folder with this workflow.json (an object is written as JSON). */
@@ -240,7 +243,7 @@ test("run: a step limited to 1 takes one item at a time, with its pause, while a
 });
 
 test("api for scripts: notes, progress, waiting with a retry time and outputs reach the state; outside files don't", async () => {
-  const sdk = new URL("../sdk/workflow.ts", import.meta.url).pathname;
+  const sdk = fileURLToPath(new URL("../sdk/workflow.ts", import.meta.url));
   const node = (code: string) => `node --input-type=module -e '${code.replaceAll("'", "'\\''")}'`;
   const dir = project({
     name: "api",
@@ -276,7 +279,7 @@ test("api for scripts: notes, progress, waiting with a retry time and outputs re
 
 test("api for scripts: outside Workflow the helper prints readable lines instead", async () => {
   const { execFileSync } = await import("node:child_process");
-  const sdk = new URL("../sdk/workflow.ts", import.meta.url).pathname;
+  const sdk = fileURLToPath(new URL("../sdk/workflow.ts", import.meta.url));
   const env = { ...process.env };
   delete env.WORKFLOW_EVENTS;
   const r = execFileSync(
@@ -292,7 +295,7 @@ test("api for scripts: outside Workflow the helper prints readable lines instead
 });
 
 test("run: start takes the source's new items and the unfinished ones, but not those waiting for a later time", async () => {
-  const sdk = new URL("../sdk/workflow.ts", import.meta.url).pathname;
+  const sdk = fileURLToPath(new URL("../sdk/workflow.ts", import.meta.url));
   const dir = project({
     name: "start",
     items: ["out/{id}.txt"],
@@ -488,7 +491,7 @@ test("aside: set-aside items leave the counts and Start, an explicit list still 
 });
 
 test("api for scripts: gone() sets the item aside with its reason, whatever the exit code", async () => {
-  const sdk = new URL("../sdk/workflow.ts", import.meta.url).pathname;
+  const sdk = fileURLToPath(new URL("../sdk/workflow.ts", import.meta.url));
   const dir = project({
     name: "gone",
     items: ["out/{id}.txt"],
@@ -519,7 +522,7 @@ test("api for scripts: gone() sets the item aside with its reason, whatever the 
 });
 
 test("find: its note and the ids it found reach the state", async () => {
-  const sdk = new URL("../sdk/workflow.ts", import.meta.url).pathname;
+  const sdk = fileURLToPath(new URL("../sdk/workflow.ts", import.meta.url));
   const dir = project({
     name: "found",
     items: ["out/{id}.txt"],

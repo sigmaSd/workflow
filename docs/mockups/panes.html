@@ -9,7 +9,7 @@
   - Below: the list, or what was clicked (an episode, a block, its log) in its place, with "Back to the list".
   - That pane docks below the flow or beside it, on the right (the user, 1 Dec 2026: "can the bottom pane be
     dockable"): a switch at its top right; each place keeps its own size; a narrow window keeps it below.
-  Sample data shaped like islamqa's; nothing runs or saves. Light and dark follow the system.
+  Sample data, a podcast's notes site; nothing runs or saves. Light and dark follow the system.
 -->
 <html lang="en">
   <head>
@@ -1189,12 +1189,12 @@
       let uid = 0;
       const B = (o) => ({ id: `b${++uid}`, hint: "", auto: true, ...o });
 
-      // sample data, shaped like islamqa's pipeline
+      // sample data: a podcast's notes site
       const wf = {
         before: [
           B({
-            name: "New lives",
-            hint: "on the radio's YouTube channel",
+            name: "New episodes",
+            hint: "on the podcast's feed",
             cmd: "node pipeline/find.ts",
             gives: true,
             last: "1 new · 1 h ago",
@@ -1203,7 +1203,7 @@
         each: [
           B({
             name: "Fetch",
-            hint: "details + Arabic subtitles",
+            hint: "details + subtitles",
             cmd: "node pipeline/fetch.ts {id}",
             done: "work/{id}/meta.json",
             atATime: 1,
@@ -1273,7 +1273,7 @@
         title: `فاسألوا أهل الذكر إن كنتم لا تعلمون ${d}`,
         at: n === 0 ? 0 : 4,
         st: n === 0 ? "waiting" : "done",
-        note: n === 0 ? "YouTube has no Arabic subtitles yet" : `${14 + ((n * 7) % 29)} Q&As saved`,
+        note: n === 0 ? "No subtitles yet" : `${14 + ((n * 7) % 29)} notes saved`,
         when: n === 0 ? "1 h ago" : n < 3 ? "28 h ago" : "29 h ago",
       }));
 
@@ -1320,7 +1320,7 @@
       // ---- the heading ----
       function drawHead() {
         $("#head").replaceChildren(
-          h("h1", {}, "islamqa", icon("chevron", "sm")),
+          h("h1", {}, "podcast-notes", icon("chevron", "sm")),
           h(
             "button",
             { class: "primary", onclick: start },
@@ -2147,7 +2147,7 @@
               clearInterval(ui.run.timer);
               ui.run = null;
               it.st = "done";
-              it.note = "26 Q&As saved";
+              it.note = "26 notes saved";
               it.when = "just now";
               toast("Run finished: 1 episode done, then Commit, Build and Publish");
               return draw();

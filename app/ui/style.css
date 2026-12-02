@@ -145,6 +145,17 @@ body {
   color: var(--muted);
   font-size: 12px;
 }
+/* a newer version (index.ts): "Restart to update", or a link to download it */
+.update {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.update a {
+  color: var(--accent);
+}
 
 /* Below the bar: the content and the inspector side by side, the window's whole height. Neither the page nor
    main scrolls; each of the two does, on its own */

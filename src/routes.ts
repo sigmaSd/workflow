@@ -37,6 +37,7 @@ import { insideProject } from "./events.ts";
 import { describe, summarize } from "./notify.ts";
 import { forgetLayout, readLayout, updateLayout } from "./layout.ts";
 import { applyEdit, EditError, type EditOp, LISTS, newWorkflow } from "./edit.ts";
+import type { Update } from "./shell.ts";
 import { cleanWhen, DEFAULT_WHEN, ScheduleError, type ScheduleState, type Scheduler } from "./schedule.ts";
 
 export type RoutesOptions = {
@@ -47,6 +48,10 @@ export type RoutesOptions = {
   pickFolder: () => Promise<string | null>;
   /** Opens a file in the user's default app for it (Electron's shell.openPath); false when it can't. */
   openPath: (file: string) => Promise<boolean>;
+  /** A newer version of the app, if any (shell/electron/updates.ts); none outside a package. */
+  update?: () => Update;
+  /** Restart into the downloaded version. */
+  installUpdate?: () => void;
   /** How often the live view looks for changes (ms). */
   pollMs?: number;
   /**
@@ -148,7 +153,13 @@ export function createRoutes(opts: RoutesOptions): (req: Request) => Promise<Res
 
     switch (route) {
       case "GET /api/hello":
-        return json({ ok: true, version: opts.version });
+        return json({ ok: true, version: opts.version, update: opts.update?.() ?? {} });
+
+      // the user chose "Restart to update" (an update downloaded and verified: GET /api/hello said `ready`)
+      case "POST /api/update/install":
+        if (!opts.update?.().ready) return json({ error: "no update ready" }, 409);
+        opts.installUpdate?.();
+        return json({ ok: true });
 
       // the window's layout (src/layout.ts): the dock, Edit/Locked, and each project's sizes
       case "GET /api/layout":

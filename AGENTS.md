@@ -12,7 +12,8 @@
 - Trying the schedule (src/schedule.ts) writes real systemd user units, all named `workflow-*`: only on a
   throwaway project, turn it off afterwards, and check `systemctl --user list-timers --all`. The tests use a
   fake systemctl and a temp folder.
-- Not done yet (docs/design.md): packaging, updates and releases — no electron-builder/electron-updater,
-  `shell/electron/builder.yml`, `updates.ts`, release workflow or release notes until the app is installed.
-  `vp run dist` only builds and packs for now. Before the first release: the electron-app-stack checklist,
-  and hand-written release notes per version (docs/releases/).
+- Released on GitHub (sigmaSd/workflow): docs/packaging.md. Every version gets hand-written release notes
+  (docs/releases/v<version>.md, with screenshots from tools/sample-project.ts + tools/screenshots.ts);
+  `vp test` fails while they're missing, and the release workflow refuses to release without them.
+- CI runs the tests on Linux, Windows and macOS: steps run in `cmd.exe` on Windows, so tests whose commands
+  are sh skip there.

@@ -3,18 +3,26 @@
   "version": "0.1.0",
   "private": true,
   "description": "Watch a project's pipeline live and drive it: which items are at which step, what failed and why, run, retry or redo",
+  "homepage": "https://github.com/sigmaSd/workflow",
   "license": "GPL-3.0-or-later",
   "author": "Bedis Nbiba",
   "type": "module",
   "main": "dist/app/electron.mjs",
   "scripts": {
     "dev": "vp build && vp pack && electron . --dev",
-    "dist": "vp build && vp pack",
+    "dist": "node tools/dist-check.ts && vp build && vp pack && electron-builder --config shell/electron/builder.yml",
+    "appimage": "vp build && vp pack && electron-builder --config shell/electron/builder.yml --linux AppImage",
+    "install-app": "vp run appimage && node tools/install.ts",
     "install-dev": "node tools/install-dev.ts"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11",
+    "jsonc-parser": "^3.3.1"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",
     "electron": "45.5.0",
+    "electron-builder": "26.18.0",
     "typescript": "^7.0.2",
     "vite-plus": "catalog:"
   },
@@ -23,8 +31,5 @@
   },
   "packageManager": "pnpm@12.23.0",
   "desktopName": "workflow.desktop",
-  "productName": "Workflow",
-  "dependencies": {
-    "jsonc-parser": "^3.3.1"
-  }
+  "productName": "Workflow"
 }

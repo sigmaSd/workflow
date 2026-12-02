@@ -9,7 +9,7 @@ anywhere else (a terminal, a timer, another tool).
 | | |
 |---|---|
 | **Input** | `{id}` in the command is replaced by the item's id; the settings chosen in the window arrive as environment variables (`workflow.json` → `settings`) |
-| **Where** | it runs with `sh -c` in the project folder, in its own process group (Stop ends it and whatever it started) |
+| **Where** | it runs with `sh -c` in the project folder, in its own process group (Stop ends it and whatever it started); on Windows with `cmd.exe`, its whole process tree ended by Stop |
 | **Progress** | everything it prints goes to its log, followed live in the window; its latest line shows in the run bar, and when that line holds a count (`944/1647`), a progress bar |
 | **Result** | the exit code: `0` done, `75` waiting (not ready yet: tried again later, not an error), anything else failed; the last lines it printed become the error shown |
 | **Files** | the step's `done` file says it is done (whoever ran it); its declared `outputs` are shown in the item's trail |
@@ -41,7 +41,7 @@ With these, a command doesn't even need `{id}`: `"run": "node pipeline/fetch.ts"
 {"type":"progress","done":944,"total":1647,"label":"embedding"}
 {"type":"note","text":"26 Q&As"}
 {"type":"waiting","reason":"YouTube is limiting requests","retryAfter":1795950000000}
-{"type":"output","label":"Saved Q&As","file":"data/episodes/abc.json"}
+{"type":"output","label":"Saved notes","file":"data/episodes/abc.json"}
 {"type":"gone","reason":"the live was deleted"}
 ```
 
@@ -65,7 +65,7 @@ import { gone, item, note, output, progress, waiting, WAIT } from "./workflow.ts
 
 progress(16, 1647, "embedding");                  // as often as you like: at most 4 a second are written
 note("26 Q&As");
-output("Saved Q&As", `data/episodes/${item}.json`);
+output("Saved notes", `data/episodes/${item}.json`);
 waiting("YouTube is limiting requests", { retryAfterSeconds: 3 * 3600 });
 process.exit(WAIT);
 // or: this one isn't worth pursuing (the exit code doesn't matter then)

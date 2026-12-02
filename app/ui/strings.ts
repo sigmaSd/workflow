@@ -2,6 +2,11 @@
 // node-ts-stack "Translations"). Functions take what varies.
 
 export const S = {
+  updateReady: (v: string) => `Workflow ${v} is ready`,
+  restartToUpdate: "Restart to update",
+  restartHelp: "Workflow restarts into the new version. Otherwise it updates when you close it.",
+  updateOut: (v: string) => `Workflow ${v} is out`,
+  download: "Download",
   openProject: "Open folder…",
   openConfig: "Open workflow.json",
   switchProject: "Recent projects, open another",

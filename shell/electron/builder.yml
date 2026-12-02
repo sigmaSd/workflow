@@ -1,0 +1,77 @@
+# Packaging Workflow (`vp run dist`, after `vp build` and `vp pack`): electron-builder, into dist/packages/.
+# The package holds Electron, the bundled main process and command line (dist/app/), the built page and the
+# icon. Everything is bundled: no node_modules. dist/app/ is unpacked from the archive: a project's schedule
+# runs the command line in it (cli.mjs, and the chunks it shares with the server) with Electron as Node
+# (src/cli-launcher.ts), with the window closed.
+# Linux packages are built on Linux; Windows and macOS ones on those systems (or in CI, one runner each:
+# .github/workflows/release.yml).
+
+appId: io.github.sigmasd.workflow
+productName: Workflow
+copyright: Copyright © 2026 Bedis Nbiba
+directories:
+  output: dist/packages
+files:
+  - dist/app/**
+  - app/ui/dist/**
+  - app/icon.png
+  - package.json
+  - "!**/node_modules/**"
+asar: true
+asarUnpack:
+  - dist/app/**
+
+linux:
+  target: [AppImage, deb, rpm]
+  category: Development
+  icon: app/icon.png
+  executableName: workflow
+  maintainer: Bedis Nbiba
+  synopsis: Watch a project's pipeline and drive it
+  description: Shows where every item of a project's pipeline stands, what each step produced, what failed and why, and runs, retries or redoes them. The pipeline is the project's own commands, described in a workflow.json.
+  syncDesktopName: true # the window belongs to workflow.desktop (package.json desktopName)
+  desktop:
+    entry:
+      Name: Workflow
+      Comment: Watch a project's pipeline and drive it
+      Keywords: pipeline;workflow;automation;batch;
+appImage:
+  artifactName: Workflow-${version}-${arch}.AppImage
+# the current AppImage runtime (libfuse 3 built in): the old default needs FUSE 2, gone from Fedora
+toolsets:
+  appimage: "1.0.3"
+deb:
+  artifactName: workflow_${version}_${arch}.deb
+rpm:
+  artifactName: workflow-${version}.${arch}.rpm
+  # no /usr/lib/.build-id links: every Electron app ships the same binaries, so two of them installed with
+  # dnf conflict ("file /usr/lib/.build-id/… conflicts with file from package …")
+  fpm: ["--rpm-rpmbuild-define", "_build_id_links none"]
+
+win:
+  target: nsis
+  icon: app/icon.png
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  artifactName: Workflow-${version}-setup.exe
+
+mac:
+  target: [dmg, zip] # the zip is what automatic updates download
+  category: public.app-category.developer-tools
+  icon: app/icon.png
+  # Not signed with a developer certificate (users open it once with right-click → Open). Ad-hoc signed ("-")
+  # because Apple Silicon refuses to run an app with no signature at all; without the hardened runtime, which
+  # with an ad-hoc signature rejects Electron's own frameworks (electron-builder's docs).
+  identity: "-"
+  hardenedRuntime: false
+
+# Where updates come from (shell/electron/updates.ts): the GitHub releases of sigmaSd/workflow. The package
+# carries app-update.yml, and each release latest-linux.yml (latest.yml, latest-mac.yml) next to the files.
+# The app asks github.com once at launch and once a day.
+publish:
+  provider: github
+  owner: sigmaSd
+  repo: workflow
+  releaseType: draft # CI publishes it once every system's build is in (.github/workflows/release.yml)

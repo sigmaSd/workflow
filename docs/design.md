@@ -3,7 +3,7 @@
 Workflow is a desktop app (Electron, the user's stack: node-ts-stack + electron-app-stack) that shows a
 project's pipeline live and lets you drive it: which items are at which step, what each step produced, what
 failed and why, and buttons to run, retry or redo. It is general: a project describes its pipeline in a
-`workflow.json` at its root. The first project is islamqa (`~/dev/islamqa`), whose episodes go
+`workflow.json` at its root. The example used throughout is a podcast's notes site, whose episodes go
 find → fetch → prepare → extract → check, then build → deploy.
 
 Decided with the user (29 Nov 2026):
@@ -16,7 +16,7 @@ Decided with the user (29 Nov 2026):
 
 ## Words
 
-- **Item**: one thing that goes through the pipeline (an islamqa episode). Identified by an `id` that is safe
+- **Item**: one thing that goes through the pipeline (a podcast episode). Identified by an `id` that is safe
   in a file name (`[A-Za-z0-9_-]+`).
 - **Step**: a command run once per item (`fetch`, `extract`…), in order.
 - **Block**: a step, or a command run once per run, before or after the items. Each block runs either
@@ -32,7 +32,7 @@ Decided with the user (29 Nov 2026):
 
 ```jsonc
 {
-  "name": "islamqa",
+  "name": "podcast-notes",
   "item": {
     "noun": ["episode", "episodes"],
     // optional: a title shown next to the id, read from a JSON file the steps write
@@ -46,11 +46,11 @@ Decided with the user (29 Nov 2026):
   // the first of these with the id "find" (the first change to these blocks in the window rewrites it so)
   "before": [
     { "id": "tools", "label": "Update yt-dlp", "run": "uv tool upgrade yt-dlp" },
-    { "id": "find", "label": "New lives", "run": "node pipeline/find.ts --ids", "newItems": true }
+    { "id": "find", "label": "New episodes", "run": "node pipeline/find.ts --ids", "newItems": true }
   ],
   "steps": [
     {
-      "id": "fetch", "label": "Fetch", "hint": "Arabic subtitles",
+      "id": "fetch", "label": "Fetch", "hint": "details + subtitles",
       "run": "node pipeline/fetch.ts {id}",
       "done": "work/{id}/meta.json",             // exists = this step is done for the item
       "outputs": [{ "label": "Details", "file": "work/{id}/meta.json" }],
@@ -75,15 +75,16 @@ Decided with the user (29 Nov 2026):
 }
 ```
 
-- Commands run with `sh -c` in the project folder; `{id}` is replaced by the item id (already validated, so
+- Commands run with `sh -c` in the project folder (`cmd.exe` on Windows: Node's `shell: true`, stopped with
+  `taskkill /T`); `{id}` is replaced by the item id (already validated, so
   no quoting issue). The environment is the app's, plus the chosen settings' `env`, plus Workflow's own
   (`WORKFLOW_ITEM`…, docs/protocol.md: the optional API a script can use to report progress, a note, a
   retry time, files).
 - Each step may say `"atATime": 1` (how many items at that step at once; absent or null: no limit) and
   `"pauseBetween": 5` (seconds between two starts). The window shows the limit on the step's box and can
   change it. Items flow like an assembly line: one at Extract while the next is at Fetch.
-- **Exit codes**: 0 = done; **75** (`EX_TEMPFAIL`) = waiting: not an error, try again later (islamqa: the live
-  isn't finished, or YouTube has no subtitles yet); anything else = failed. The last lines of the step's
+- **Exit codes**: 0 = done; **75** (`EX_TEMPFAIL`) = waiting: not an error, try again later (the episode
+  isn't out yet, or its subtitles aren't ready); anything else = failed. The last lines of the step's
   output become the error shown.
 - `done` paths decide what is done, not the run log: work done outside the app (the evening timer, a
   terminal) shows up too.
@@ -128,7 +129,7 @@ For each item and step:
 | `todo` | none of the above |
 
 An item is done when every step is done; otherwise its status is that of its first step that isn't (so an
-item imported with only its last file, like islamqa's old episodes, is still to do). Counts per step feed
+item imported with only its last file, like old episodes added by hand, is still to do). Counts per step feed
 the diagram.
 
 An item can also be **set aside** (status `aside`): one not worth pursuing (a live that was deleted, a rerun
@@ -224,15 +225,15 @@ Kept: the last 50 runs and their logs (older ones deleted when a run starts).
 ## Schedule (`src/schedule.ts`)
 
 Start on its own at a time of day, on chosen days, with the window closed too (the user, 30 Nov 2026). It
-replaces the timers projects installed for themselves (islamqa's `scripts/install-timer.sh` and
-`nightly.sh`): the same idea, in one place for every project.
+replaces the timers projects installed for themselves (an install-timer script and a nightly
+script): the same idea, in one place for every project.
 
 - A **systemd user timer** per project, written by the server (never the page), in
   `~/.config/systemd/user/`:
   - `workflow-<slug>.service`: `Type=oneshot`, `WorkingDirectory=<project>`, `Environment=PATH=<the PATH
     Workflow runs with>` (so node, pnpm, claude, codex, yt-dlp are found as in the window's runs) and nothing
     else from the environment (but `WORKFLOW_DATA` when Workflow's data was moved: the trust check reads
-    it), `ExecStart=<node> <checkout>/app/cli.ts run <project> --notify --by timer`.
+    it), `ExecStart=<node> <checkout>/app/cli.ts run <project> --notify --by timer` (a package: `/bin/sh <data>/cli/run.sh run …`, src/cli-launcher.ts).
   - `workflow-<slug>.timer`: `OnCalendar=` from the days and time (`*-*-* 23:30:00` every day,
     `Mon,Wed,Fri *-*-* 07:05:00`), `Persistent=true` (the computer off at that time: it runs at the next
     start-up), `Unit=` the service, `WantedBy=timers.target`.
@@ -444,10 +445,16 @@ mockup it came from.
 English strings, kept as keyed objects in one place (`app/ui/strings.ts`), ready for .po translations later
 (node-ts-stack translations) if the app gets other users.
 
+## Packages (2 Dec 2026)
+
+Released on GitHub (sigmaSd/workflow) for Linux, Windows and macOS, with updates (docs/packaging.md). A
+package's schedule can't run a checkout's `app/cli.ts` with the system's node: it runs its own command line
+(`dist/app/cli.mjs`, unpacked from app.asar) with Electron as Node, through a launcher the app writes in its
+data folder at each start (`src/cli-launcher.ts`: the AppImage moves at each launch and may be renamed by an
+update). On Windows the steps run in `cmd.exe`; a workflow.json written with sh commands is for Linux and
+macOS.
+
 ## Not done yet (on purpose)
 
-- Packaging/updates/release (builder.yml, release workflow): when the user wants to install it, not for a
-  first version run from the checkout.
 - Editing settings, outputs, item titles and `items` in the window (they are edited in workflow.json).
-- A schedule for a packaged app: the timer runs the checkout's `app/cli.ts` with the system node; a package
-  will need its own command line to point at. Other systems than Linux with systemd.
+- A schedule on other systems than Linux with systemd (Windows Task Scheduler, macOS launchd).

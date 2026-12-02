@@ -17,11 +17,13 @@ import { app, type BrowserWindow, dialog, Menu, session, shell } from "electron"
 import { createWriteStream, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { entryAddress, start } from "../../app/server.ts";
+import { launcherDir, writeLauncher, type Launcher } from "../../src/cli-launcher.ts";
 import { cookieName } from "../../src/guard.ts";
-import { APP_DIR } from "../../src/paths.ts";
+import { APP_DIR, DATA_DIR } from "../../src/paths.ts";
 import { activeRunDirs, stopAll } from "../../src/runner.ts";
-import { useShell } from "../../src/shell.ts";
+import { type Update, useShell } from "../../src/shell.ts";
 import { appMenu } from "./menu.ts";
+import { DOWNLOADS, installNow, watchUpdates } from "./updates.ts";
 import { focusWindow, openWindow } from "./windows.ts";
 
 const DEV = process.argv.includes("--dev");
@@ -81,6 +83,21 @@ function askBeforeClosing(win: BrowserWindow, e: Electron.Event): void {
   if (choice === 0) app.quit(); // before-quit stops the runs
 }
 
+/**
+ * A package on Linux: the launcher a project's schedule runs the command line with (src/cli-launcher.ts),
+ * written again at each start (the AppImage moves). From the checkout, or elsewhere (no schedules): none.
+ */
+function cliLauncher(): Launcher | undefined {
+  if (!app.isPackaged || process.platform !== "linux") return undefined;
+  const appImage = process.env.APPIMAGE;
+  try {
+    return writeLauncher(launcherDir(DATA_DIR), appImage || process.execPath, ICON, !!appImage);
+  } catch (e) {
+    console.error(`The schedule's launcher couldn't be written: ${(e as Error).message}`);
+    return undefined;
+  }
+}
+
 function createWindow(origin: string) {
   const win = openWindow(origin, ICON); // windows.ts: our own title bar, locked down, remembered place
   win.on("close", (e) => askBeforeClosing(win, e));
@@ -100,8 +117,12 @@ async function main() {
   ses.setPermissionRequestHandler((_wc, permission, done) => done(allowed.has(permission)));
   ses.setPermissionCheckHandler((_wc, permission) => allowed.has(permission));
 
+  const update: Update = { downloads: DOWNLOADS };
   useShell({
     version: app.getVersion(),
+    update: () => update,
+    installUpdate: installNow,
+    cli: cliLauncher(),
     async pickFolder() {
       const options: Electron.OpenDialogOptions = {
         title: "Open a project folder",
@@ -147,6 +168,10 @@ async function main() {
   });
   if (DEV) console.log(`Workflow: ${entryAddress()}`);
   if (!NO_WINDOW) mainWindow = createWindow(served.origin);
+  watchUpdates(
+    (version) => (update.ready = version), // offered in the window: "Restart to update"
+    (version) => (update.out = version), // a .rpm or .deb: "Workflow 0.2.0 is out", with a link to download it
+  );
 }
 
 // one Workflow: a second launch brings the first forward

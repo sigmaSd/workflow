@@ -50,9 +50,10 @@ export default defineConfig({
     include: ["tests/*.test.ts"],
   },
   pack: {
-    // the server on its own (a browser tab: `node dist/app/server.mjs`), and Electron's main process, which
-    // runs the same server inside it (shell/electron/main.ts)
-    entry: { server: "app/main.ts", electron: "shell/electron/main.ts" },
+    // the server on its own (a browser tab: `node dist/app/server.mjs`), Electron's main process, which runs
+    // the same server inside it (shell/electron/main.ts), and the command line, which a package's schedule
+    // runs with Electron as Node (src/cli-launcher.ts)
+    entry: { server: "app/main.ts", electron: "shell/electron/main.ts", cli: "app/cli.ts" },
     outDir: "dist/app",
     format: "esm",
     platform: "node",

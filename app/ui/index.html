@@ -9,12 +9,14 @@
   </head>
   <body>
     <!-- the window's title bar (shell/electron/windows.ts): dragged to move it, its buttons over the right end;
-         nothing else of ours here (the user's choice): the project and Start are on the diagram's heading -->
+         nothing else of ours here (the user's choice): the project and Start are on the diagram's heading; a
+         newer version, when there is one (index.ts) -->
     <header class="topbar">
       <div class="brand">
         <span class="name">Workflow</span>
         <span id="version" class="version"></span>
       </div>
+      <div id="update" class="update" hidden></div>
     </header>
     <main id="app"></main>
   </body>

@@ -4,7 +4,7 @@
 //   {"type":"progress","done":944,"total":1647,"label":"embedding"}
 //   {"type":"note","text":"26 Q&As"}
 //   {"type":"waiting","reason":"YouTube is limiting requests","retryAfter":1795950000000}
-//   {"type":"output","label":"Saved Q&As","file":"data/episodes/abc.json"}
+//   {"type":"output","label":"Saved notes","file":"data/episodes/abc.json"}
 //   {"type":"gone","reason":"the live was deleted"}
 // A command that writes nothing there still works: exit codes, printed lines and declared outputs cover it.
 

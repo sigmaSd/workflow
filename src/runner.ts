@@ -484,13 +484,17 @@ function exec(
   return new Promise((resolve) => {
     let child: ChildProcess;
     try {
-      child = spawn("sh", ["-c", command], {
+      const options = {
         cwd: dir,
         // where it is, and where it may report (the optional API, events.ts)
         env: { ...ctx.env, ...workflowEnv(dir, ctx.runId, item, step) },
-        detached: true,
-        stdio: ["ignore", fd, fd],
-      });
+        stdio: ["ignore", fd, fd] as ["ignore", number, number],
+      };
+      // sh on Linux and macOS, in a process group of its own (Stop ends the group); cmd.exe on Windows, with
+      // no console window (Stop ends its tree: kill below)
+      child = WINDOWS
+        ? spawn(command, { ...options, shell: true, windowsHide: true })
+        : spawn("sh", ["-c", command], { ...options, detached: true });
     } catch (err) {
       closeSync(fd);
       appendEvent(dir, ctx.runId, {
@@ -558,10 +562,23 @@ function tail(file: string): string | null {
   }
 }
 
-/** Ends a command and everything it started (its process group): TERM, then KILL if still there after 5 s. */
+/** Windows: commands run in cmd.exe, and are stopped with taskkill (no signals, no process groups). */
+const WINDOWS = process.platform === "win32";
+
+/**
+ * Ends a command and everything it started (its process group): TERM, then KILL if still there after 5 s.
+ * On Windows, taskkill ends its whole tree at once.
+ */
 function kill(child: ChildProcess): void {
   const pid = child.pid;
   if (!pid) return;
+  if (WINDOWS) {
+    spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on(
+      "error",
+      () => child.kill(),
+    );
+    return;
+  }
   const signal = (sig: NodeJS.Signals) => {
     try {
       process.kill(-pid, sig);

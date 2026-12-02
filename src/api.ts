@@ -6,7 +6,7 @@
 import { DATA_DIR } from "./paths.ts";
 import { createRoutes } from "./routes.ts";
 import { Scheduler } from "./schedule.ts";
-import { appVersion, openPath, pickFolder } from "./shell.ts";
+import { appUpdate, appVersion, installUpdate, openPath, pickFolder } from "./shell.ts";
 
 const routes = createRoutes({
   dataDir: DATA_DIR,
@@ -15,6 +15,8 @@ const routes = createRoutes({
   },
   pickFolder,
   openPath,
+  update: appUpdate,
+  installUpdate,
   scheduler: new Scheduler(),
 });
 

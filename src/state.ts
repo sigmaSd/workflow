@@ -68,7 +68,6 @@ export type Counts = Record<StepStatus, number>;
 
 export type AfterState = StepState;
 
-
 /** An end step in a run's chain: still to come ("next"), running, or how it ended in this run. */
 export type ChainStep = { step: string; status: "next" | "running" | "done" | "failed" | "waiting" };
 

@@ -12,6 +12,9 @@ import { readRuns } from "../src/runlog.ts";
 import { startRun } from "../src/runner.ts";
 import { computeState } from "../src/state.ts";
 
+/** A test whose commands are sh (Workflow runs them in cmd.exe on Windows), or of systemd: not on Windows. */
+const sh = test.skipIf(process.platform === "win32");
+
 const root = fileURLToPath(
   new URL(`../node_modules/.cache/workflow-tests/edit-${process.env.VITEST_POOL_ID ?? 0}/`, import.meta.url),
 );
@@ -156,61 +159,64 @@ test("edit: removing gives the block back (for undo), and the old source moves i
   expect(c.before[0].run).toBe(before.before[0].run);
 });
 
-test("runner: the blocks before run in order, a failure skips the rest, and the sources' ids are the items", async () => {
-  const dir = folder(
-    JSON.stringify({
-      name: "b",
-      before: [
-        { id: "tool", run: "touch tool-updated" },
-        { id: "one", run: "printf 'x1\\nx2\\n'", newItems: true },
-        { id: "two", run: "printf 'x2\\nx3\\n'", newItems: true },
-      ],
-      steps: [{ id: "make", run: "mkdir -p out && touch out/{id}", done: "out/{id}" }],
-      after: [{ id: "end", run: "touch ended" }],
-    }),
-  );
-  const config = loadConfig(dir);
-  await run(startRun(config, { items: "start", by: "terminal" }));
-  expect(existsSync(join(dir, "tool-updated"))).toBe(true);
-  const state = computeState(config);
-  expect(state.items.map((i) => `${i.id}:${i.status}`).sort()).toEqual(["x1:done", "x2:done", "x3:done"]);
-  expect(state.found.sort()).toEqual(["x1", "x2", "x3"]);
-  expect(state.before.one.status).toBe("done");
-  expect(existsSync(join(dir, "ended"))).toBe(true);
+sh(
+  "runner: the blocks before run in order, a failure skips the rest, and the sources' ids are the items",
+  async () => {
+    const dir = folder(
+      JSON.stringify({
+        name: "b",
+        before: [
+          { id: "tool", run: "touch tool-updated" },
+          { id: "one", run: "printf 'x1\\nx2\\n'", newItems: true },
+          { id: "two", run: "printf 'x2\\nx3\\n'", newItems: true },
+        ],
+        steps: [{ id: "make", run: "mkdir -p out && touch out/{id}", done: "out/{id}" }],
+        after: [{ id: "end", run: "touch ended" }],
+      }),
+    );
+    const config = loadConfig(dir);
+    await run(startRun(config, { items: "start", by: "terminal" }));
+    expect(existsSync(join(dir, "tool-updated"))).toBe(true);
+    const state = computeState(config);
+    expect(state.items.map((i) => `${i.id}:${i.status}`).sort()).toEqual(["x1:done", "x2:done", "x3:done"]);
+    expect(state.found.sort()).toEqual(["x1", "x2", "x3"]);
+    expect(state.before.one.status).toBe("done");
+    expect(existsSync(join(dir, "ended"))).toBe(true);
 
-  // one alone (Run on its box): what it finds is recorded, not run
-  await run(startRun(config, { items: [], onlyBefore: "two", by: "window" }));
-  const events = readRuns(dir)[0].events;
-  expect(events.filter((e) => !e.step.startsWith("_")).map((e) => `${e.step}:${e.event}`)).toEqual([
-    "two:start",
-    "two:done",
-  ]);
+    // one alone (Run on its box): what it finds is recorded, not run
+    await run(startRun(config, { items: [], onlyBefore: "two", by: "window" }));
+    const events = readRuns(dir)[0].events;
+    expect(events.filter((e) => !e.step.startsWith("_")).map((e) => `${e.step}:${e.event}`)).toEqual([
+      "two:start",
+      "two:done",
+    ]);
 
-  // a failing block before: the ones after it are skipped, the end steps too when there is no step per item
-  const dir2 = folder(
-    JSON.stringify({
-      name: "c",
-      before: [
-        { id: "pull", run: "exit 1" },
-        { id: "list", run: "echo y1", newItems: true },
-      ],
-      after: [{ id: "deploy", run: "touch deployed" }],
-    }),
-  );
-  const c2 = loadConfig(dir2);
-  await run(startRun(c2, { items: "start", by: "terminal" }));
-  const e2 = readRuns(dir2)[0].events.filter((e) => !e.step.startsWith("_"));
-  expect(e2.map((e) => `${e.step}:${e.event}`)).toEqual([
-    "pull:start",
-    "pull:failed",
-    "list:skipped",
-    "deploy:skipped",
-  ]);
-  // no step per item, nothing failed: Start is the blocks before, then the ones at the end
-  writeFileSync(
-    join(dir2, "workflow.json"),
-    JSON.stringify({ name: "c", after: [{ id: "deploy", run: "touch deployed" }] }),
-  );
-  await run(startRun(loadConfig(dir2), { items: "start", by: "terminal" }));
-  expect(existsSync(join(dir2, "deployed"))).toBe(true);
-});
+    // a failing block before: the ones after it are skipped, the end steps too when there is no step per item
+    const dir2 = folder(
+      JSON.stringify({
+        name: "c",
+        before: [
+          { id: "pull", run: "exit 1" },
+          { id: "list", run: "echo y1", newItems: true },
+        ],
+        after: [{ id: "deploy", run: "touch deployed" }],
+      }),
+    );
+    const c2 = loadConfig(dir2);
+    await run(startRun(c2, { items: "start", by: "terminal" }));
+    const e2 = readRuns(dir2)[0].events.filter((e) => !e.step.startsWith("_"));
+    expect(e2.map((e) => `${e.step}:${e.event}`)).toEqual([
+      "pull:start",
+      "pull:failed",
+      "list:skipped",
+      "deploy:skipped",
+    ]);
+    // no step per item, nothing failed: Start is the blocks before, then the ones at the end
+    writeFileSync(
+      join(dir2, "workflow.json"),
+      JSON.stringify({ name: "c", after: [{ id: "deploy", run: "touch deployed" }] }),
+    );
+    await run(startRun(loadConfig(dir2), { items: "start", by: "terminal" }));
+    expect(existsSync(join(dir2, "deployed"))).toBe(true);
+  },
+);

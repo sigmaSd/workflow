@@ -25,6 +25,9 @@ import {
   slug,
 } from "../src/schedule.ts";
 
+/** A test whose commands are sh (Workflow runs them in cmd.exe on Windows), or of systemd: not on Windows. */
+const sh = test.skipIf(process.platform === "win32");
+
 const root = fileURLToPath(
   new URL(
     `../node_modules/.cache/workflow-tests/schedule-${process.env.VITEST_POOL_ID ?? 0}/`,
@@ -134,55 +137,58 @@ test("schedule: unit names are safe, short, and two projects with one name stay 
   expect(s.unitName("/home/me/b/site", "site")).not.toBe(a);
 });
 
-test("schedule: turning it on writes both units and enables the timer; off disables and removes them", async () => {
-  const base = fresh();
-  const dir = project(base);
-  const { s, unitDir, calls } = scheduler(base);
-  const state = await s.save(dir, "sample", { time: "07:05", days: ["Mon", "Wed", "Fri"] });
-  const unit = s.unitName(dir, "sample");
-  expect(state).toMatchObject({
-    available: true,
-    on: true,
-    time: "07:05",
-    days: ["Mon", "Wed", "Fri"],
-    unit,
-  });
+sh(
+  "schedule: turning it on writes both units and enables the timer; off disables and removes them",
+  async () => {
+    const base = fresh();
+    const dir = project(base);
+    const { s, unitDir, calls } = scheduler(base);
+    const state = await s.save(dir, "sample", { time: "07:05", days: ["Mon", "Wed", "Fri"] });
+    const unit = s.unitName(dir, "sample");
+    expect(state).toMatchObject({
+      available: true,
+      on: true,
+      time: "07:05",
+      days: ["Mon", "Wed", "Fri"],
+      unit,
+    });
 
-  const timer = readFileSync(join(unitDir, `${unit}.timer`), "utf8");
-  expect(timer).toContain("OnCalendar=Mon,Wed,Fri *-*-* 07:05:00\n");
-  expect(timer).toContain("Persistent=true\n");
-  expect(timer).toContain(`Unit=${unit}.service\n`);
-  expect(timer).toContain("WantedBy=timers.target\n");
-  expect(timer).toMatch(/^# Made by Workflow .* for the project "sample" in /);
-  const service = readFileSync(join(unitDir, `${unit}.service`), "utf8");
-  expect(service).toContain("Type=oneshot\n");
-  expect(service).toContain(`WorkingDirectory=${dir}\n`);
-  expect(service).toContain('Environment="PATH=/home/me/.local/bin:/usr/bin"\n');
-  expect(service).toContain(
-    `ExecStart="/opt/node/bin/node" "${cli}" "run" "${dir}" "--notify" "--by" "timer"\n`,
-  );
-  // nothing else from Workflow's environment
-  expect(service.match(/^Environment=/gm)).toHaveLength(1);
-  expect(calls).toEqual(
-    expect.arrayContaining(["daemon-reload", `enable --now ${unit}.timer`, `restart ${unit}.timer`]),
-  );
+    const timer = readFileSync(join(unitDir, `${unit}.timer`), "utf8");
+    expect(timer).toContain("OnCalendar=Mon,Wed,Fri *-*-* 07:05:00\n");
+    expect(timer).toContain("Persistent=true\n");
+    expect(timer).toContain(`Unit=${unit}.service\n`);
+    expect(timer).toContain("WantedBy=timers.target\n");
+    expect(timer).toMatch(/^# Made by Workflow .* for the project "sample" in /);
+    const service = readFileSync(join(unitDir, `${unit}.service`), "utf8");
+    expect(service).toContain("Type=oneshot\n");
+    expect(service).toContain(`WorkingDirectory=${dir}\n`);
+    expect(service).toContain('Environment="PATH=/home/me/.local/bin:/usr/bin"\n');
+    expect(service).toContain(
+      `ExecStart="/opt/node/bin/node" "${cli}" "run" "${dir}" "--notify" "--by" "timer"\n`,
+    );
+    // nothing else from Workflow's environment
+    expect(service.match(/^Environment=/gm)).toHaveLength(1);
+    expect(calls).toEqual(
+      expect.arrayContaining(["daemon-reload", `enable --now ${unit}.timer`, `restart ${unit}.timer`]),
+    );
 
-  // read back from the files, by another Scheduler (a restarted app)
-  const again = await scheduler(base).s.read(dir, "sample");
-  expect(again).toMatchObject({ on: true, time: "07:05", days: ["Mon", "Wed", "Fri"] });
+    // read back from the files, by another Scheduler (a restarted app)
+    const again = await scheduler(base).s.read(dir, "sample");
+    expect(again).toMatchObject({ on: true, time: "07:05", days: ["Mon", "Wed", "Fri"] });
 
-  calls.length = 0;
-  const off = await s.save(dir, "sample", null);
-  expect(off).toMatchObject({ on: false, time: "23:30", next: null });
-  expect(readdirSync(unitDir)).toEqual([]);
-  expect(calls).toEqual(
-    expect.arrayContaining([
-      `disable --now ${unit}.timer`,
-      `clean --what=state ${unit}.timer`,
-      "daemon-reload",
-    ]),
-  );
-});
+    calls.length = 0;
+    const off = await s.save(dir, "sample", null);
+    expect(off).toMatchObject({ on: false, time: "23:30", next: null });
+    expect(readdirSync(unitDir)).toEqual([]);
+    expect(calls).toEqual(
+      expect.arrayContaining([
+        `disable --now ${unit}.timer`,
+        `clean --what=state ${unit}.timer`,
+        "daemon-reload",
+      ]),
+    );
+  },
+);
 
 test("schedule: a project renamed keeps one timer, under its new name", async () => {
   const base = fresh();
@@ -214,7 +220,7 @@ test("schedule: odd characters in paths are quoted for systemd", () => {
   expect(unit.match(/^ExecStart=/gm)).toHaveLength(1);
 });
 
-test("api: a project is scheduled only once trusted, and its state says when it runs next", async () => {
+sh("api: a project is scheduled only once trusted, and its state says when it runs next", async () => {
   const base = fresh();
   const dir = project(base);
   const next = new Date(2030, 0, 1, 23, 30).getTime();
@@ -288,7 +294,7 @@ async function finished(h: ReturnType<typeof startRun>) {
   return h;
 }
 
-test("summary: new items, failures, waiting ones and the end steps, in plain words", async () => {
+sh("summary: new items, failures, waiting ones and the end steps, in plain words", async () => {
   const dir = project(fresh());
   const config = loadConfig(dir);
   const h = await finished(startRun(config, { items: "start", by: "terminal" }));
@@ -347,7 +353,7 @@ function runCli(dir: string, data: string, ...args: string[]) {
   return { code: r.status, out: r.stdout, err: r.stderr, sent };
 }
 
-test("cli --notify: a notification sums the run up, and the last line printed says the same", () => {
+sh("cli --notify: a notification sums the run up, and the last line printed says the same", () => {
   const base = fresh();
   const dir = project(base);
   const r = runCli(dir, join(base, "data"), "--notify");
@@ -360,7 +366,7 @@ test("cli --notify: a notification sums the run up, and the last line printed sa
   );
 });
 
-test("cli --notify: refused because a run was already going, it says skipped and exits 0", () => {
+sh("cli --notify: refused because a run was already going, it says skipped and exits 0", () => {
   const base = fresh();
   const dir = project(base);
   takeLock(dir, "items", "someone-else"); // this process holds it: alive
@@ -382,7 +388,7 @@ test("cli --notify: refused because a run was already going, it says skipped and
   }
 });
 
-test("cli --by timer: runs only a trusted project, and the run log says the timer started it", () => {
+sh("cli --by timer: runs only a trusted project, and the run log says the timer started it", () => {
   const base = fresh();
   const dir = project(base);
   const data = join(base, "data");
@@ -431,25 +437,28 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
-test("package: a schedule saved from a package runs its launcher, not a checkout's node and app/cli.ts", async () => {
-  const base = fresh();
-  const dir = project(base);
-  const launcher = writeLauncher(launcherDir(join(base, "data")), "/opt/Workflow/workflow", "", false);
-  useShell({ ...noShell, cli: launcher });
-  try {
-    const s = new Scheduler({
-      unitDir: join(base, "units"),
-      systemctl: async () => ({ code: 0, stdout: "", stderr: "" }),
-      platform: "linux",
-      path: "/usr/bin",
-      dataDir: null,
-    });
-    await s.save(dir, "sample", { time: "23:30", days: ["Mon"] });
-    const service = readFileSync(join(base, "units", `${s.unitName(dir, "sample")}.service`), "utf8");
-    expect(service).toContain(
-      `ExecStart="/bin/sh" "${launcher.script}" "run" "${dir}" "--notify" "--by" "timer"\n`,
-    );
-  } finally {
-    useShell(noShell);
-  }
-});
+sh(
+  "package: a schedule saved from a package runs its launcher, not a checkout's node and app/cli.ts",
+  async () => {
+    const base = fresh();
+    const dir = project(base);
+    const launcher = writeLauncher(launcherDir(join(base, "data")), "/opt/Workflow/workflow", "", false);
+    useShell({ ...noShell, cli: launcher });
+    try {
+      const s = new Scheduler({
+        unitDir: join(base, "units"),
+        systemctl: async () => ({ code: 0, stdout: "", stderr: "" }),
+        platform: "linux",
+        path: "/usr/bin",
+        dataDir: null,
+      });
+      await s.save(dir, "sample", { time: "23:30", days: ["Mon"] });
+      const service = readFileSync(join(base, "units", `${s.unitName(dir, "sample")}.service`), "utf8");
+      expect(service).toContain(
+        `ExecStart="/bin/sh" "${launcher.script}" "run" "${dir}" "--notify" "--by" "timer"\n`,
+      );
+    } finally {
+      useShell(noShell);
+    }
+  },
+);

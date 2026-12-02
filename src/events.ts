@@ -98,5 +98,5 @@ export function insideProject(projectDir: string, path: string): string | null {
   const abs = isAbsolute(path) ? normalize(path) : resolve(projectDir, path);
   const rel = relative(projectDir, abs);
   if (!rel || rel.startsWith("..") || isAbsolute(rel) || rel.split(sep).includes("..")) return null;
-  return rel;
+  return rel.split(sep).join("/"); // as workflow.json writes paths, on Windows too
 }

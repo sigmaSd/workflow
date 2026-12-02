@@ -28,7 +28,18 @@ export type EditOp =
 /** The fields the window may set on a block of each list (the rest is edited in the file). */
 const FIELDS: Record<List, string[]> = {
   before: ["label", "run", "hint", "about", "newItems", "script"],
-  steps: ["label", "run", "hint", "about", "done", "atATime", "pauseBetween", "retryFrom", "outputs", "script"],
+  steps: [
+    "label",
+    "run",
+    "hint",
+    "about",
+    "done",
+    "atATime",
+    "pauseBetween",
+    "retryFrom",
+    "outputs",
+    "script",
+  ],
   after: ["label", "run", "hint", "about", "on", "script"],
 };
 

@@ -11,6 +11,9 @@ import { readRuns, writeSettings } from "../src/runlog.ts";
 import { startRun, type RunHandle } from "../src/runner.ts";
 import { computeState } from "../src/state.ts";
 
+/** A test whose commands are sh (Workflow runs them in cmd.exe on Windows), or of systemd: not on Windows. */
+const sh = test.skipIf(process.platform === "win32");
+
 const root = fileURLToPath(
   new URL(
     `../node_modules/.cache/workflow-tests/projects-${process.env.VITEST_POOL_ID ?? 0}/`,
@@ -113,7 +116,7 @@ test("config: listIds finds items by their path template", () => {
   expect(listIds(dir, "missing/{id}.json")).toEqual([]);
 });
 
-test("run: new items go through find, the steps and the after steps", async () => {
+sh("run: new items go through find, the steps and the after steps", async () => {
   const dir = project();
   const config = loadConfig(dir);
   await finish(startRun(config, { items: "start", by: "terminal" }));
@@ -135,23 +138,26 @@ test("run: new items go through find, the steps and the after steps", async () =
   expect(state.runs).toEqual([]); // over, lock released
 });
 
-test("run: a step done again makes the next one stale; failed items can be rerun with other settings", async () => {
-  const dir = project();
-  const config = loadConfig(dir);
-  await finish(startRun(config, { items: ["one"], by: "terminal" }));
-  const later = new Date(Date.now() + 5000);
-  utimesSync(join(dir, "out/one/a.txt"), later, later);
-  expect(computeState(config).items[0].steps.b.status).toBe("stale");
+sh(
+  "run: a step done again makes the next one stale; failed items can be rerun with other settings",
+  async () => {
+    const dir = project();
+    const config = loadConfig(dir);
+    await finish(startRun(config, { items: ["one"], by: "terminal" }));
+    const later = new Date(Date.now() + 5000);
+    utimesSync(join(dir, "out/one/a.txt"), later, later);
+    expect(computeState(config).items[0].steps.b.status).toBe("stale");
 
-  writeSettings(dir, { greeting: "Salam", "after.publish": false });
-  await finish(startRun(config, { items: ["one"], from: "b", by: "window" }));
-  expect(readFileSync(join(dir, "out/one/b.txt"), "utf8").trim()).toBe("salam");
-  const last = readRuns(dir)[0];
-  expect(last.info.env).toEqual({ GREETING: "salam" });
-  expect(last.events.find((e) => e.step === "publish")?.event).toBe("skipped"); // switched off
-});
+    writeSettings(dir, { greeting: "Salam", "after.publish": false });
+    await finish(startRun(config, { items: ["one"], from: "b", by: "window" }));
+    expect(readFileSync(join(dir, "out/one/b.txt"), "utf8").trim()).toBe("salam");
+    const last = readRuns(dir)[0];
+    expect(last.info.env).toEqual({ GREETING: "salam" });
+    expect(last.events.find((e) => e.step === "publish")?.event).toBe("skipped"); // switched off
+  },
+);
 
-test("run: one items run at a time per project, and Stop ends a running command", async () => {
+sh("run: one items run at a time per project, and Stop ends a running command", async () => {
   const dir = project();
   const config = loadConfig(dir);
   const h = startRun(config, { items: ["slow"], by: "window" });
@@ -170,16 +176,19 @@ test("run: one items run at a time per project, and Stop ends a running command"
   expect(existsSync(join(dir, "built"))).toBe(false); // nothing new done: no after steps
 });
 
-test("run: an earlier step alone doesn't trigger the after steps (nothing new to build or publish)", async () => {
-  const dir = project();
-  const config = loadConfig(dir);
-  await finish(startRun(config, { items: ["one"], only: "a", by: "window" }));
-  expect(existsSync(join(dir, "out/one/a.txt"))).toBe(true);
-  expect(existsSync(join(dir, "built"))).toBe(false);
-  expect(readRuns(dir)[0].events.find((e) => e.step === "build")?.event).toBe("skipped");
-});
+sh(
+  "run: an earlier step alone doesn't trigger the after steps (nothing new to build or publish)",
+  async () => {
+    const dir = project();
+    const config = loadConfig(dir);
+    await finish(startRun(config, { items: ["one"], only: "a", by: "window" }));
+    expect(existsSync(join(dir, "out/one/a.txt"))).toBe(true);
+    expect(existsSync(join(dir, "built"))).toBe(false);
+    expect(readRuns(dir)[0].events.find((e) => e.step === "build")?.event).toBe("skipped");
+  },
+);
 
-test("state: a running step shows its latest output line, and how far when it prints a count", async () => {
+sh("state: a running step shows its latest output line, and how far when it prints a count", async () => {
   const dir = project({
     name: "p",
     items: ["out/{id}"],
@@ -205,79 +214,85 @@ test("state: a running step shows its latest output line, and how far when it pr
   await h.finished;
 });
 
-test("run: a step limited to 1 takes one item at a time, with its pause, while a step without a limit takes all", async () => {
-  // each command appends "<step> start|end <ms>" to a shared file; overlaps are read back from it
-  const stamp = (step: string) =>
-    `echo "${step} start $(date +%s%3N)" >> times && sleep 0.3 && echo "${step} end $(date +%s%3N)" >> times`;
-  const dir = project({
-    name: "limits",
-    items: ["out/{id}"],
-    steps: [
-      { id: "slow", run: `${stamp("slow")} # {id}`, atATime: 1, pauseBetween: 0.2 },
-      { id: "free", run: `${stamp("free")} && mkdir -p out && touch out/{id}` },
-    ],
-  });
-  const config = loadConfig(dir);
-  const t0 = Date.now();
-  await finish(startRun(config, { items: ["a", "b", "c"], by: "terminal" }));
-  const lines = readFileSync(join(dir, "times"), "utf8")
-    .trim()
-    .split("\n")
-    .map((l) => l.split(" "));
-  const intervals = (step: string) => {
-    const starts = lines.filter(([s, e]) => s === step && e === "start").map(([, , t]) => Number(t));
-    const ends = lines.filter(([s, e]) => s === step && e === "end").map(([, , t]) => Number(t));
-    return starts.map((st, i) => [st, ends[i]] as const);
-  };
-  const slow = intervals("slow");
-  expect(slow).toHaveLength(3);
-  for (let i = 1; i < slow.length; i++) {
-    expect(slow[i][0]).toBeGreaterThanOrEqual(slow[i - 1][1]); // one at a time: never overlapping
-    expect(slow[i][0] - slow[i - 1][0]).toBeGreaterThanOrEqual(190); // and pauseBetween from start to start
-  }
-  // the assembly line: item a's "free" step ran while b was at "slow"
-  const [aFree] = intervals("free");
-  expect(aFree[0]).toBeLessThan(slow[1][1]);
-  expect(computeState(config).items.every((i) => i.status === "done")).toBe(true);
-  expect(Date.now() - t0).toBeLessThan(5000);
-});
+sh(
+  "run: a step limited to 1 takes one item at a time, with its pause, while a step without a limit takes all",
+  async () => {
+    // each command appends "<step> start|end <ms>" to a shared file; overlaps are read back from it
+    const stamp = (step: string) =>
+      `echo "${step} start $(node -p 'Date.now()')" >> times && sleep 0.3 && echo "${step} end $(node -p 'Date.now()')" >> times`;
+    const dir = project({
+      name: "limits",
+      items: ["out/{id}"],
+      steps: [
+        { id: "slow", run: `${stamp("slow")} # {id}`, atATime: 1, pauseBetween: 0.2 },
+        { id: "free", run: `${stamp("free")} && mkdir -p out && touch out/{id}` },
+      ],
+    });
+    const config = loadConfig(dir);
+    const t0 = Date.now();
+    await finish(startRun(config, { items: ["a", "b", "c"], by: "terminal" }));
+    const lines = readFileSync(join(dir, "times"), "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => l.split(" "));
+    const intervals = (step: string) => {
+      const starts = lines.filter(([s, e]) => s === step && e === "start").map(([, , t]) => Number(t));
+      const ends = lines.filter(([s, e]) => s === step && e === "end").map(([, , t]) => Number(t));
+      return starts.map((st, i) => [st, ends[i]] as const);
+    };
+    const slow = intervals("slow");
+    expect(slow).toHaveLength(3);
+    for (let i = 1; i < slow.length; i++) {
+      expect(slow[i][0]).toBeGreaterThanOrEqual(slow[i - 1][1]); // one at a time: never overlapping
+      expect(slow[i][0] - slow[i - 1][0]).toBeGreaterThanOrEqual(190); // and pauseBetween from start to start
+    }
+    // the assembly line: item a's "free" step ran while b was at "slow"
+    const [aFree] = intervals("free");
+    expect(aFree[0]).toBeLessThan(slow[1][1]);
+    expect(computeState(config).items.every((i) => i.status === "done")).toBe(true);
+    expect(Date.now() - t0).toBeLessThan(5000);
+  },
+);
 
-test("api for scripts: notes, progress, waiting with a retry time and outputs reach the state; outside files don't", async () => {
-  const sdk = fileURLToPath(new URL("../sdk/workflow.ts", import.meta.url));
-  const node = (code: string) => `node --input-type=module -e '${code.replaceAll("'", "'\\''")}'`;
-  const dir = project({
-    name: "api",
-    items: ["out/{id}.txt"],
-    steps: [
-      {
-        id: "work",
-        run: node(
-          `const w = await import("${sdk}");
+sh(
+  "api for scripts: notes, progress, waiting with a retry time and outputs reach the state; outside files don't",
+  async () => {
+    const sdk = fileURLToPath(new URL("../sdk/workflow.ts", import.meta.url));
+    const node = (code: string) => `node --input-type=module -e '${code.replaceAll("'", "'\\''")}'`;
+    const dir = project({
+      name: "api",
+      items: ["out/{id}.txt"],
+      steps: [
+        {
+          id: "work",
+          run: node(
+            `const w = await import("${sdk}");
            if (w.item === "later") { w.waiting("not ready yet", { retryAfterSeconds: 3600 }); process.exit(w.WAIT); }
            const fs = await import("node:fs"); fs.mkdirSync("out", { recursive: true });
            fs.writeFileSync("out/" + w.item + ".txt", "x"); fs.writeFileSync("out/" + w.item + ".extra", "more");
            w.progress(2, 2, "things"); w.note("3 things for " + w.item + " at " + w.step);
            w.output("Extra", "out/" + w.item + ".extra"); w.output("Outside", "../../etc/passwd");`,
-        ),
-        done: "out/{id}.txt",
-      },
-    ],
-  });
-  const config = loadConfig(dir);
-  await finish(startRun(config, { items: ["now", "later"], by: "terminal" }));
-  const by = Object.fromEntries(computeState(config).items.map((i) => [i.id, i]));
-  expect(by.now.steps.work.note).toBe("3 things for now at work");
-  expect(by.now.note).toBe("3 things for now at work");
-  expect(by.later.status).toBe("waiting");
-  expect(by.later.steps.work.error).toBe("not ready yet"); // the reason, not the tail of the log
-  expect(by.later.steps.work.retryAfter).toBeGreaterThan(Date.now() + 3500_000);
-  const done = readRuns(dir)[0].events.find(
-    (e) => e.item === "now" && e.event === "done" && e.step === "work",
-  );
-  expect(done?.outputs).toEqual([{ label: "Extra", file: "out/now.extra" }]); // the outside path was dropped
-});
+          ),
+          done: "out/{id}.txt",
+        },
+      ],
+    });
+    const config = loadConfig(dir);
+    await finish(startRun(config, { items: ["now", "later"], by: "terminal" }));
+    const by = Object.fromEntries(computeState(config).items.map((i) => [i.id, i]));
+    expect(by.now.steps.work.note).toBe("3 things for now at work");
+    expect(by.now.note).toBe("3 things for now at work");
+    expect(by.later.status).toBe("waiting");
+    expect(by.later.steps.work.error).toBe("not ready yet"); // the reason, not the tail of the log
+    expect(by.later.steps.work.retryAfter).toBeGreaterThan(Date.now() + 3500_000);
+    const done = readRuns(dir)[0].events.find(
+      (e) => e.item === "now" && e.event === "done" && e.step === "work",
+    );
+    expect(done?.outputs).toEqual([{ label: "Extra", file: "out/now.extra" }]); // the outside path was dropped
+  },
+);
 
-test("api for scripts: outside Workflow the helper prints readable lines instead", async () => {
+sh("api for scripts: outside Workflow the helper prints readable lines instead", async () => {
   const { execFileSync } = await import("node:child_process");
   const sdk = fileURLToPath(new URL("../sdk/workflow.ts", import.meta.url));
   const env = { ...process.env };
@@ -294,36 +309,39 @@ test("api for scripts: outside Workflow the helper prints readable lines instead
   expect(r).toBe(""); // nothing on stdout: a script's own output stays clean
 });
 
-test("run: start takes the source's new items and the unfinished ones, but not those waiting for a later time", async () => {
-  const sdk = fileURLToPath(new URL("../sdk/workflow.ts", import.meta.url));
-  const dir = project({
-    name: "start",
-    items: ["out/{id}.txt"],
-    find: { run: "printf 'fresh\\n'", label: "New things" },
-    steps: [
-      {
-        id: "make",
-        // "old" fails the first time (a marker file), "later" waits with a retry time an hour away
-        run: `case {id} in old) [ -e retry-ok ] || { touch retry-ok; exit 1; };; later) node --input-type=module -e 'const w = await import("${sdk}"); w.waiting("not yet", { retryAfterSeconds: 3600 })'; exit 75;; esac; mkdir -p out && touch out/{id}.txt`,
-        done: "out/{id}.txt",
-      },
-    ],
-  });
-  const config = loadConfig(dir);
-  expect(config.before[0]).toMatchObject({ id: "find", label: "New things", newItems: true });
-  await finish(startRun(config, { items: ["old", "later"], by: "terminal" }));
-  expect(
-    computeState(config)
-      .items.map((i) => `${i.id}:${i.status}`)
-      .sort(),
-  ).toEqual(["later:waiting", "old:failed"]);
+sh(
+  "run: start takes the source's new items and the unfinished ones, but not those waiting for a later time",
+  async () => {
+    const sdk = fileURLToPath(new URL("../sdk/workflow.ts", import.meta.url));
+    const dir = project({
+      name: "start",
+      items: ["out/{id}.txt"],
+      find: { run: "printf 'fresh\\n'", label: "New things" },
+      steps: [
+        {
+          id: "make",
+          // "old" fails the first time (a marker file), "later" waits with a retry time an hour away
+          run: `case {id} in old) [ -e retry-ok ] || { touch retry-ok; exit 1; };; later) node --input-type=module -e 'const w = await import("${sdk}"); w.waiting("not yet", { retryAfterSeconds: 3600 })'; exit 75;; esac; mkdir -p out && touch out/{id}.txt`,
+          done: "out/{id}.txt",
+        },
+      ],
+    });
+    const config = loadConfig(dir);
+    expect(config.before[0]).toMatchObject({ id: "find", label: "New things", newItems: true });
+    await finish(startRun(config, { items: ["old", "later"], by: "terminal" }));
+    expect(
+      computeState(config)
+        .items.map((i) => `${i.id}:${i.status}`)
+        .sort(),
+    ).toEqual(["later:waiting", "old:failed"]);
 
-  await finish(startRun(config, { items: "start", by: "window" }));
-  const plan = readRuns(dir)[0].events.find((e) => e.step === "_plan")?.plan;
-  expect(plan).toEqual(["fresh", "old"]); // the new one first, then the failed one; "later" isn't due yet
-  const by = Object.fromEntries(computeState(config).items.map((i) => [i.id, i.status]));
-  expect(by).toEqual({ fresh: "done", old: "done", later: "waiting" });
-});
+    await finish(startRun(config, { items: "start", by: "window" }));
+    const plan = readRuns(dir)[0].events.find((e) => e.step === "_plan")?.plan;
+    expect(plan).toEqual(["fresh", "old"]); // the new one first, then the failed one; "later" isn't due yet
+    const by = Object.fromEntries(computeState(config).items.map((i) => [i.id, i.status]));
+    expect(by).toEqual({ fresh: "done", old: "done", later: "waiting" });
+  },
+);
 
 test("end steps: with Auto off they wait, and Run runs one and the Auto ones after it", async () => {
   const dir = project();
@@ -354,7 +372,7 @@ test("done means every step done: an item with only its last file is still to do
   expect(readRuns(dir)[0].events.find((e) => e.step === "_plan")?.plan).toContain("imported");
 });
 
-test("retryFrom: a failed check goes back to the step it checks", async () => {
+sh("retryFrom: a failed check goes back to the step it checks", async () => {
   const dir = project({
     name: "retry",
     items: ["out/{id}.n"],
@@ -392,7 +410,7 @@ test("retryFrom: a failed check goes back to the step it checks", async () => {
   ).toThrow(/earlier step/);
 });
 
-test("state: the current run says how many items wait their turn in front of each step", async () => {
+sh("state: the current run says how many items wait their turn in front of each step", async () => {
   const dir = project({
     name: "queue",
     items: ["out/{id}"],
@@ -409,7 +427,7 @@ test("state: the current run says how many items wait their turn in front of eac
   expect(computeState(config).runs).toEqual([]);
 });
 
-test("state: a step whose done file was deleted is to do again, whatever the log says", async () => {
+sh("state: a step whose done file was deleted is to do again, whatever the log says", async () => {
   const dir = project();
   const config = loadConfig(dir);
   await finish(startRun(config, { items: ["one"], by: "terminal" }));
@@ -419,7 +437,7 @@ test("state: a step whose done file was deleted is to do again, whatever the log
   expect(one).toMatchObject({ status: "todo", at: "b" });
 });
 
-test("run: Start redoes an end step that failed or was stopped, even with nothing new", async () => {
+sh("run: Start redoes an end step that failed or was stopped, even with nothing new", async () => {
   const dir = project({
     name: "redo-end",
     items: ["out/{id}"],
@@ -437,7 +455,7 @@ test("run: Start redoes an end step that failed or was stopped, even with nothin
   expect(readRuns(dir)[0].events.find((e) => e.step === "build")?.event).toBe("skipped");
 });
 
-test("run: stopAll ends the runs of this process and their commands", async () => {
+sh("run: stopAll ends the runs of this process and their commands", async () => {
   const { stopAll, activeRunDirs } = await import("../src/runner.ts");
   const dir = project({
     name: "quit",
@@ -455,42 +473,45 @@ test("run: stopAll ends the runs of this process and their commands", async () =
   expect(computeState(config).items[0].steps.slow).toMatchObject({ status: "failed", error: "stopped" });
 });
 
-test("aside: set-aside items leave the counts and Start, an explicit list still runs them, and they come back", async () => {
-  const { setAside, bringBack, readAside } = await import("../src/aside.ts");
-  const dir = project();
-  const config = loadConfig(dir);
-  await finish(startRun(config, { items: ["bad", "one"], by: "terminal" }));
-  expect(computeState(config).counts.b).toMatchObject({ failed: 1, done: 1 });
+sh(
+  "aside: set-aside items leave the counts and Start, an explicit list still runs them, and they come back",
+  async () => {
+    const { setAside, bringBack, readAside } = await import("../src/aside.ts");
+    const dir = project();
+    const config = loadConfig(dir);
+    await finish(startRun(config, { items: ["bad", "one"], by: "terminal" }));
+    expect(computeState(config).counts.b).toMatchObject({ failed: 1, done: 1 });
 
-  setAside(dir, ["bad"], "not a real episode", "you");
-  expect(readAside(dir).bad).toMatchObject({ reason: "not a real episode", by: "you" });
-  const state = computeState(config);
-  const bad = state.items.find((i) => i.id === "bad")!;
-  expect(bad).toMatchObject({ status: "aside", aside: { reason: "not a real episode" } });
-  expect(bad.steps.b.status).toBe("failed"); // its steps still say what happened
-  expect(state.counts.b).toMatchObject({ failed: 0, done: 1 }); // its red left the box
-  expect(state.counts.a.done).toBe(1);
-  expect(state.found).not.toContain("bad"); // found again by the source, but not "new"
+    setAside(dir, ["bad"], "not a real episode", "you");
+    expect(readAside(dir).bad).toMatchObject({ reason: "not a real episode", by: "you" });
+    const state = computeState(config);
+    const bad = state.items.find((i) => i.id === "bad")!;
+    expect(bad).toMatchObject({ status: "aside", aside: { reason: "not a real episode" } });
+    expect(bad.steps.b.status).toBe("failed"); // its steps still say what happened
+    expect(state.counts.b).toMatchObject({ failed: 0, done: 1 }); // its red left the box
+    expect(state.counts.a.done).toBe(1);
+    expect(state.found).not.toContain("bad"); // found again by the source, but not "new"
 
-  // Start, "failed" and "unfinished" leave it alone, although the source prints it again
-  for (const items of ["start", "failed", "unfinished"] as const) {
-    await finish(startRun(config, { items, by: "terminal" }));
-    expect(readRuns(dir)[0].events.find((e) => e.step === "_plan")?.plan).not.toContain("bad");
-  }
-  // named explicitly, it runs (and fails again at b)
-  await finish(startRun(config, { items: ["bad"], by: "window" }));
-  expect(
-    readRuns(dir)[0].events.some((e) => e.item === "bad" && e.step === "b" && e.event === "failed"),
-  ).toBe(true);
-  expect(computeState(config).items.find((i) => i.id === "bad")?.status).toBe("aside");
+    // Start, "failed" and "unfinished" leave it alone, although the source prints it again
+    for (const items of ["start", "failed", "unfinished"] as const) {
+      await finish(startRun(config, { items, by: "terminal" }));
+      expect(readRuns(dir)[0].events.find((e) => e.step === "_plan")?.plan).not.toContain("bad");
+    }
+    // named explicitly, it runs (and fails again at b)
+    await finish(startRun(config, { items: ["bad"], by: "window" }));
+    expect(
+      readRuns(dir)[0].events.some((e) => e.item === "bad" && e.step === "b" && e.event === "failed"),
+    ).toBe(true);
+    expect(computeState(config).items.find((i) => i.id === "bad")?.status).toBe("aside");
 
-  bringBack(dir, ["bad"]);
-  const back = computeState(config);
-  expect(back.items.find((i) => i.id === "bad")).toMatchObject({ status: "failed", aside: null });
-  expect(back.counts.b.failed).toBe(1);
-});
+    bringBack(dir, ["bad"]);
+    const back = computeState(config);
+    expect(back.items.find((i) => i.id === "bad")).toMatchObject({ status: "failed", aside: null });
+    expect(back.counts.b.failed).toBe(1);
+  },
+);
 
-test("api for scripts: gone() sets the item aside with its reason, whatever the exit code", async () => {
+sh("api for scripts: gone() sets the item aside with its reason, whatever the exit code", async () => {
   const sdk = fileURLToPath(new URL("../sdk/workflow.ts", import.meta.url));
   const dir = project({
     name: "gone",
@@ -521,7 +542,7 @@ test("api for scripts: gone() sets the item aside with its reason, whatever the 
   ).toBe("the live was deleted");
 });
 
-test("find: its note and the ids it found reach the state", async () => {
+sh("find: its note and the ids it found reach the state", async () => {
   const sdk = fileURLToPath(new URL("../sdk/workflow.ts", import.meta.url));
   const dir = project({
     name: "found",
@@ -543,7 +564,7 @@ test("find: its note and the ids it found reach the state", async () => {
   });
 });
 
-test("config: a step's script is the one workflow.json names, or the file its command runs", async () => {
+sh("config: a step's script is the one workflow.json names, or the file its command runs", async () => {
   const { scriptIn } = await import("../src/config.ts");
   const dir = project({
     name: "scripts",
@@ -583,7 +604,7 @@ test("config: a step's script is the one workflow.json names, or the file its co
   ).toThrow(/inside the project/);
 });
 
-test("end steps: Run during a run is done at its end, even with Auto off and nothing finished", async () => {
+sh("end steps: Run during a run is done at its end, even with Auto off and nothing finished", async () => {
   const dir = project({
     name: "also",
     items: ["out/{id}"],
@@ -635,7 +656,7 @@ test("api: Run on an end box during this app's run joins that run", async () => 
   expect(existsSync(join(dir, "built"))).toBe(true);
 });
 
-test("end steps: one asked for during a run can be taken back until it starts", async () => {
+sh("end steps: one asked for during a run can be taken back until it starts", async () => {
   const dir = project({
     name: "also-cancel",
     items: ["out/{id}"],
@@ -763,58 +784,62 @@ async function until(
   throw new Error("never happened");
 }
 
-test("two runs: the end steps alone and an items run go at once, the items run's end steps after the other's", async () => {
-  // each command appends "<what> <run> start|end <ms>" to a shared file; who overlapped is read back from it
-  const at = (what: string, edge: string) => `echo "${what} $WORKFLOW_RUN ${edge} $(date +%s%3N)" >> times`;
-  const dir = project({
-    name: "two",
-    items: ["out/{id}"],
-    steps: [
-      {
-        id: "make",
-        run: `${at("make", "start")}; sleep 0.2; mkdir -p out && touch out/{id}`,
-        done: "out/{id}",
-      },
-    ],
-    after: [{ id: "build", run: `${at("build", "start")}; sleep 1; ${at("build", "end")}` }],
-  });
-  const config = loadConfig(dir);
-  const end = startRun(config, { items: [], afterFrom: "build", by: "window" }); // Run on Build
-  if ("busy" in end) throw new Error("busy");
-  await sleep(150);
-  const items = startRun(config, { items: ["x"], by: "terminal" }); // Start during that build: goes at once
-  if ("busy" in items) throw new Error("busy");
-  // the items are through: their end steps wait for the build going on, and the state says so
-  const s = await until(config, (s) => !!s.runs[0]?.waitingFor);
-  expect(s.runs.map((r) => [r.runId, r.kind])).toEqual([
-    [items.runId, "items"],
-    [end.runId, "end"],
-  ]);
-  expect(s.runs[0]).toMatchObject({
-    waitingFor: { runId: end.runId, step: "build" },
-    atEnd: true,
-    chain: [{ step: "build", status: "next" }],
-  });
-  expect(s.runs[1].chain).toEqual([{ step: "build", status: "running" }]);
-  await Promise.all([end.finished, items.finished]);
+sh(
+  "two runs: the end steps alone and an items run go at once, the items run's end steps after the other's",
+  async () => {
+    // each command appends "<what> <run> start|end <ms>" to a shared file; who overlapped is read back from it
+    const at = (what: string, edge: string) =>
+      `echo "${what} $WORKFLOW_RUN ${edge} $(node -p 'Date.now()')" >> times`;
+    const dir = project({
+      name: "two",
+      items: ["out/{id}"],
+      steps: [
+        {
+          id: "make",
+          run: `${at("make", "start")}; sleep 0.2; mkdir -p out && touch out/{id}`,
+          done: "out/{id}",
+        },
+      ],
+      after: [{ id: "build", run: `${at("build", "start")}; sleep 1; ${at("build", "end")}` }],
+    });
+    const config = loadConfig(dir);
+    const end = startRun(config, { items: [], afterFrom: "build", by: "window" }); // Run on Build
+    if ("busy" in end) throw new Error("busy");
+    await sleep(150);
+    const items = startRun(config, { items: ["x"], by: "terminal" }); // Start during that build: goes at once
+    if ("busy" in items) throw new Error("busy");
+    // the items are through: their end steps wait for the build going on, and the state says so
+    const s = await until(config, (s) => !!s.runs[0]?.waitingFor);
+    expect(s.runs.map((r) => [r.runId, r.kind])).toEqual([
+      [items.runId, "items"],
+      [end.runId, "end"],
+    ]);
+    expect(s.runs[0]).toMatchObject({
+      waitingFor: { runId: end.runId, step: "build" },
+      atEnd: true,
+      chain: [{ step: "build", status: "next" }],
+    });
+    expect(s.runs[1].chain).toEqual([{ step: "build", status: "running" }]);
+    await Promise.all([end.finished, items.finished]);
 
-  const lines = readFileSync(join(dir, "times"), "utf8")
-    .trim()
-    .split("\n")
-    .map((l) => l.split(" "));
-  const t = (what: string, run: string, edge: string) =>
-    Number(lines.find(([w, r, e]) => w === what && r === run && e === edge)![3]);
-  expect(t("make", items.runId, "start")).toBeLessThan(t("build", end.runId, "end")); // during the build
-  // its own build: after the other one, never overlapping
-  expect(t("build", items.runId, "start")).toBeGreaterThanOrEqual(t("build", end.runId, "end"));
-  expect(
-    readRuns(dir)
-      .find((r) => r.info.runId === items.runId)!
-      .events.filter((e) => e.step === "_wait")
-      .map((e) => e.event),
-  ).toEqual(["start", "done"]);
-  expect(computeState(config).runs).toEqual([]);
-});
+    const lines = readFileSync(join(dir, "times"), "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => l.split(" "));
+    const t = (what: string, run: string, edge: string) =>
+      Number(lines.find(([w, r, e]) => w === what && r === run && e === edge)![3]);
+    expect(t("make", items.runId, "start")).toBeLessThan(t("build", end.runId, "end")); // during the build
+    // its own build: after the other one, never overlapping
+    expect(t("build", items.runId, "start")).toBeGreaterThanOrEqual(t("build", end.runId, "end"));
+    expect(
+      readRuns(dir)
+        .find((r) => r.info.runId === items.runId)!
+        .events.filter((e) => e.step === "_wait")
+        .map((e) => e.event),
+    ).toEqual(["start", "done"]);
+    expect(computeState(config).runs).toEqual([]);
+  },
+);
 
 test("locks: one items run and one end run at a time; a dead process's lock doesn't count", async () => {
   const dir = project({
@@ -868,7 +893,7 @@ test("locks: a run.lock from before the two locks holds both", async () => {
   rmSync(join(dir, ".workflow", "run.lock"));
 });
 
-test("run: stopAll stops both runs of a project, and the state shows both while they go", async () => {
+sh("run: stopAll stops both runs of a project, and the state shows both while they go", async () => {
   const { stopAll, activeRunDirs, activeRuns } = await import("../src/runner.ts");
   const dir = project({
     name: "quit-both",
@@ -950,45 +975,86 @@ async function finishLater(h: ReturnType<typeof startRun>): Promise<RunHandle> {
   return h;
 }
 
-test("api: Start during a run of the end steps goes at once, and Stop stops only the run it names", async () => {
-  const { createRoutes } = await import("../src/routes.ts");
-  const { activeRun } = await import("../src/runner.ts");
-  const dir = project({
-    name: "two-api",
-    items: ["out/{id}"],
-    steps: [{ id: "slow", run: "sleep 30; mkdir -p out && touch out/{id}", done: "out/{id}" }],
-    after: [{ id: "build", run: "sleep 30" }],
-  });
-  const routes = createRoutes({
-    dataDir: join(dir, ".data"),
-    version: "0",
-    pickFolder: async () => null,
-    openPath: async () => false,
-  });
-  const call = async (path: string, body: unknown) =>
-    (await routes(new Request(`http://127.0.0.1${path}`, { method: "POST", body: JSON.stringify(body) })))!;
-  const opened = (await (await call("/api/projects/open", { dir })).json()) as { hash: string };
-  await call("/api/projects/trust", { dir, hash: opened.hash });
-  const end = (await (await call("/api/run", { dir, afterFrom: "build" })).json()) as { runId: string };
-  const items = (await (await call("/api/run", { dir, items: ["y"] })).json()) as { runId: string };
-  expect(items.runId).toBeTruthy(); // not busy: the build doesn't hold the items lock
-  expect((await call("/api/run", { dir, items: ["z"] })).status).toBe(409); // a second items run
-  const state = (await (await routes(
-    new Request(`http://127.0.0.1/api/state?project=${encodeURIComponent(dir)}`),
-  ))!.json()) as {
-    here: string[];
-    state: { runs: { runId: string; kind: string }[] };
-  };
-  expect(state.state.runs.map((r) => [r.runId, r.kind])).toEqual([
-    [items.runId, "items"],
-    [end.runId, "end"],
-  ]);
-  expect(state.here.sort()).toEqual([items.runId, end.runId].sort());
-  const going = activeRun(dir, "end")!;
-  await call("/api/stop", { dir, runId: end.runId });
-  await going.finished;
-  expect(activeRun(dir, "items")?.runId).toBe(items.runId); // still going
-  await call("/api/stop", { dir, runId: items.runId });
-  await activeRun(dir, "items")?.finished;
-  expect(activeRun(dir, "items")).toBeUndefined();
-});
+sh(
+  "api: Start during a run of the end steps goes at once, and Stop stops only the run it names",
+  async () => {
+    const { createRoutes } = await import("../src/routes.ts");
+    const { activeRun } = await import("../src/runner.ts");
+    const dir = project({
+      name: "two-api",
+      items: ["out/{id}"],
+      steps: [{ id: "slow", run: "sleep 30; mkdir -p out && touch out/{id}", done: "out/{id}" }],
+      after: [{ id: "build", run: "sleep 30" }],
+    });
+    const routes = createRoutes({
+      dataDir: join(dir, ".data"),
+      version: "0",
+      pickFolder: async () => null,
+      openPath: async () => false,
+    });
+    const call = async (path: string, body: unknown) =>
+      (await routes(new Request(`http://127.0.0.1${path}`, { method: "POST", body: JSON.stringify(body) })))!;
+    const opened = (await (await call("/api/projects/open", { dir })).json()) as { hash: string };
+    await call("/api/projects/trust", { dir, hash: opened.hash });
+    const end = (await (await call("/api/run", { dir, afterFrom: "build" })).json()) as { runId: string };
+    const items = (await (await call("/api/run", { dir, items: ["y"] })).json()) as { runId: string };
+    expect(items.runId).toBeTruthy(); // not busy: the build doesn't hold the items lock
+    expect((await call("/api/run", { dir, items: ["z"] })).status).toBe(409); // a second items run
+    const state = (await (await routes(
+      new Request(`http://127.0.0.1/api/state?project=${encodeURIComponent(dir)}`),
+    ))!.json()) as {
+      here: string[];
+      state: { runs: { runId: string; kind: string }[] };
+    };
+    expect(state.state.runs.map((r) => [r.runId, r.kind])).toEqual([
+      [items.runId, "items"],
+      [end.runId, "end"],
+    ]);
+    expect(state.here.sort()).toEqual([items.runId, end.runId].sort());
+    const going = activeRun(dir, "end")!;
+    await call("/api/stop", { dir, runId: end.runId });
+    await going.finished;
+    expect(activeRun(dir, "items")?.runId).toBe(items.runId); // still going
+    await call("/api/stop", { dir, runId: items.runId });
+    await activeRun(dir, "items")?.finished;
+    expect(activeRun(dir, "items")).toBeUndefined();
+  },
+);
+
+test.runIf(process.platform === "win32")(
+  "windows: steps run in cmd.exe, 75 waits and other codes fail, and Stop ends a step's whole tree",
+  async () => {
+    const { stopAll, activeRunDirs } = await import("../src/runner.ts");
+    const step = `const id = process.argv[1]; if (id === 'bad') { console.log('step a broke'); process.exit(3) } if (id === 'wait') process.exit(75); require('fs').writeFileSync('out/' + id + '.txt', 'made ' + id)`;
+    const dir = project({
+      name: "win",
+      items: ["out/{id}.txt"],
+      steps: [
+        // cmd.exe's own syntax (if not exist, &&), then node for the rest
+        { id: "a", run: `if not exist out mkdir out && node -e "${step}" {id}`, done: "out/{id}.txt" },
+      ],
+    });
+    const config = loadConfig(dir);
+    await finish(startRun(config, { items: ["one", "bad", "wait"], by: "terminal" }));
+    const state = computeState(config);
+    const of = (id: string) => state.items.find((i) => i.id === id)!.steps.a;
+    expect(readFileSync(join(dir, "out", "one.txt"), "utf8")).toBe("made one");
+    expect(of("one").status).toBe("done");
+    expect(of("bad")).toMatchObject({ status: "failed", error: "step a broke" });
+    expect(of("wait").status).toBe("waiting");
+
+    // Stop: taskkill ends cmd.exe and what it started (ping, 30 s)
+    const slow = project({
+      name: "slow",
+      items: ["out/{id}"],
+      steps: [{ id: "slow", run: "ping -n 30 127.0.0.1 > nul", done: "out/{id}" }],
+    });
+    startRun(loadConfig(slow), { items: ["q"], by: "window" });
+    await new Promise((r) => setTimeout(r, 500));
+    expect(activeRunDirs()).toContain(slow);
+    const t0 = Date.now();
+    await stopAll();
+    expect(Date.now() - t0).toBeLessThan(4000);
+    expect(activeRunDirs()).not.toContain(slow);
+  },
+);

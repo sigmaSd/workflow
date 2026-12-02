@@ -8,6 +8,9 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "vite-plus/test";
 import { createRoutes } from "../src/routes.ts";
 
+/** A test whose commands are sh (Workflow runs them in cmd.exe on Windows), or of systemd: not on Windows. */
+const sh = test.skipIf(process.platform === "win32");
+
 const root = fileURLToPath(
   new URL(
     `../node_modules/.cache/workflow-tests/routes-${process.env.VITEST_POOL_ID ?? 0}/`,
@@ -109,7 +112,7 @@ test("api: a project must be opened before it is served, and trusted before anyt
   expect((await call("POST", "/api/run", { dir, items: ["a"] }))?.status).toBe(403);
 });
 
-test("api: outputs and logs are served only as declared, never other files", async () => {
+sh("api: outputs and logs are served only as declared, never other files", async () => {
   const { dir, call } = setup();
   const { data } = (await call("POST", "/api/projects/open", { dir }))!;
   await call("POST", "/api/projects/trust", { dir, hash: data.hash });

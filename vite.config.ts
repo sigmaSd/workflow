@@ -7,11 +7,12 @@
 //   vp dev     the app in a browser tab: the app's own server inside Vite's, the page from its sources
 //              (app/dev.ts), so an edit to the page shows at once; open the address it prints
 
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite-plus";
 import { appServer } from "./app/dev.ts";
 
 const pages = ["index"]; // one per app/ui/<page>.html
-const ui = new URL("./app/ui/", import.meta.url).pathname;
+const ui = fileURLToPath(new URL("./app/ui/", import.meta.url)); // a path on Windows too (not /D:/…)
 
 export default defineConfig({
   root: ui,
@@ -46,7 +47,7 @@ export default defineConfig({
   // formatted, linted and type-checked when committed (.vite-hooks/pre-commit), not while editing
   staged: { "*": "vp check --fix" },
   test: {
-    root: new URL(".", import.meta.url).pathname,
+    root: fileURLToPath(new URL(".", import.meta.url)),
     include: ["tests/*.test.ts"],
   },
   pack: {
